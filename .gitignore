@@ -1,0 +1,8 @@
+/datasets
+context.docx
+/venv
+/model_configs
+/tests
+__pycache__
+.env
+AGENTS.MD
