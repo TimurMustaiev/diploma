@@ -1,0 +1,252 @@
+"""Повне навчання базового класифікатора та пояснювальної моделі AwA2."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+from scipy.io import loadmat
+
+from scripts.attribute_selector import AttributeSelector
+from scripts.classifier import (
+    DATASET_NAME,
+    DATASETS,
+    DATASETS_DIR,
+    MODEL_NAME,
+    MODELS,
+    Classifier,
+)
+from scripts.discretizer import Discretizer
+from scripts.rule_compressor import RuleCompressor
+from scripts.rule_inducer import RuleInducer
+from scripts.semantic_mapper import SemanticMapper
+
+
+def _read_attribute_names(dataset: str, dataset_dir: Path) -> list[str]:
+    """Зчитати назви атрибутів у порядку їхніх семантичних стовпців."""
+    if dataset == "AwA2":
+        attribute_file = dataset_dir / "predicates.txt"
+        names = []
+        for line in attribute_file.read_text(encoding="utf-8").splitlines():
+            parts = line.split(maxsplit=1)
+            names.append(parts[1] if len(parts) == 2 and parts[0].isdigit() else line)
+        return names
+
+    if dataset == "CUB_200_2011":
+        attribute_file = dataset_dir / "attributes.txt"
+        names = []
+        for line in attribute_file.read_text(encoding="utf-8").splitlines():
+            parts = line.split(maxsplit=1)
+            if len(parts) != 2 or not parts[0].isdigit():
+                raise ValueError(f"Некоректний запис атрибута CUB: {line}")
+            names.append(parts[1])
+        return names
+
+    if dataset == "SUN_Attribute":
+        entries = loadmat(dataset_dir / "attributes.mat")["attributes"].reshape(-1)
+        names = []
+        for entry in entries:
+            while isinstance(entry, np.ndarray):
+                entry = entry.item()
+            names.append(str(entry))
+        return names
+
+    raise ValueError(f"Непідтримуваний набір даних: {dataset}.")
+
+
+def fit_explainer(
+    *,
+    dataset: str = DATASET_NAME,
+    model_name: str = MODEL_NAME,
+    k: int = 20,
+    epochs: int = 5,
+    batch_size: int = 32,
+    learning_rate: float = 1e-4,
+    validation_fraction: float = 0.1,
+    seed: int = 42,
+    num_workers: int = 0,
+    pretrained: bool = True,
+) -> Path:
+    """Навчити класифікатор і повний пайплайн правил для вибраного набору.
+
+    AwA2 використовує офіційні 40 навчальних класів і розбиває їхні зображення
+    на train, validation та test. CUB використовує офіційне розбиття зображень,
+    а SUN — випадкове розбиття зі стратифікацією за класами. Усі постійні
+    артефакти зберігаються в теці конфігурації класифікатора; повертається шлях
+    до ``rules.json``.
+    """
+    if dataset not in DATASETS:
+        raise ValueError(f"dataset має бути одним із: {', '.join(DATASETS)}.")
+    if model_name not in MODELS:
+        raise ValueError(f"model_name має бути одним із: {', '.join(MODELS)}.")
+    if isinstance(k, bool) or not isinstance(k, int) or k < 1:
+        raise ValueError("k має бути додатним цілим числом.")
+
+    classifier = Classifier(dataset, model_name)
+    config_path = classifier.train_model(
+        epochs=epochs,
+        batch_size=batch_size,
+        learning_rate=learning_rate,
+        validation_fraction=validation_fraction,
+        seed=seed,
+        num_workers=num_workers,
+        pretrained=pretrained,
+        awa2_closed_set=dataset == "AwA2",
+    )
+    output_dir = config_path.parent
+    config = classifier.config
+    class_names = np.asarray(config["classifier_classes"], dtype=str)
+
+    def load_split(split: str) -> dict[str, np.ndarray]:
+        with np.load(output_dir / f"latent_{split}.npz") as archive:
+            return {
+                "features": archive["latent_vectors"],
+                "labels": archive["class_labels"],
+                "semantics": archive["semantic_targets"],
+            }
+
+    train_data = load_split("train")
+    validation_data = load_split("val")
+    A_train = train_data["features"]
+    B_train = train_data["semantics"]
+    labels_train = train_data["labels"]
+    A_validation = validation_data["features"]
+    B_validation = validation_data["semantics"]
+    labels_validation = validation_data["labels"]
+    if B_train.shape[1] < k:
+        raise ValueError(
+            f"k={k} перевищує кількість атрибутів {dataset} ({B_train.shape[1]})."
+        )
+
+    if classifier.model is None:
+        raise RuntimeError("Після навчання не ініціалізовано базовий класифікатор.")
+    model = classifier.model
+
+    def predict_classes(latents: np.ndarray) -> np.ndarray:
+        predictions = []
+        output_layer = model.get_submodule("fc")
+        with torch.inference_mode():
+            for start in range(0, latents.shape[0], batch_size):
+                features = torch.as_tensor(
+                    latents[start : start + batch_size],
+                    dtype=torch.float32,
+                    device=classifier.device,
+                )
+                logits = output_layer(features)
+                predictions.append(logits.argmax(dim=1).cpu().numpy())
+        return np.concatenate(predictions)
+
+    mapper = SemanticMapper(alpha=1.0).fit(
+        A_train,
+        B_train,
+        output_dir=output_dir,
+    )
+    B_hat_train = mapper.transform(A_train)
+    B_hat_validation = mapper.transform(A_validation)
+
+    # Compare the full-data mapping with an independent class-stratified bootstrap.
+    rng = np.random.default_rng(seed)
+    bootstrap_indices = np.concatenate(
+        [
+            rng.choice(indices, size=indices.size, replace=True)
+            for label in np.unique(labels_train)
+            if (indices := np.flatnonzero(labels_train == label)).size
+        ]
+    )
+    with tempfile.TemporaryDirectory(dir=output_dir) as temporary_dir:
+        bootstrap_mapper = SemanticMapper(alpha=1.0).fit(
+            A_train[bootstrap_indices],
+            B_train[bootstrap_indices],
+            output_dir=Path(temporary_dir),
+        )
+        reconstructed_runs = np.stack(
+            [B_hat_train, bootstrap_mapper.transform(A_train)]
+        )
+        validation_runs = np.stack(
+            [B_hat_validation, bootstrap_mapper.transform(A_validation)]
+        )
+
+    selection = AttributeSelector(random_state=seed).fit(
+        B_train,
+        labels_train,
+        reconstructed_runs,
+        k=k,
+        validation_data=(B_validation, labels_validation, validation_runs),
+        output_dir=output_dir,
+    )
+    selected_indices = [
+        entry.attribute_index
+        for entry in selection.rating
+        if entry.attribute_index in selection.S_K
+    ]
+    B_hat_train_selected = B_hat_train[:, selected_indices]
+    B_hat_validation_selected = B_hat_validation[:, selected_indices]
+
+    discretizer = Discretizer(method="quantile", n_bins=3).fit(
+        B_hat_train_selected,
+        output_dir=output_dir,
+    )
+    Z_train = discretizer.Z_train_
+    if Z_train is None:
+        raise RuntimeError("Не вдалося дискретизувати навчальні семантичні ознаки.")
+    Z_validation = discretizer.transform(B_hat_validation_selected)
+    y_model_train = class_names[predict_classes(A_train)]
+    y_model_validation = class_names[predict_classes(A_validation)]
+    inducer = RuleInducer().fit(Z_train, y_model_train)
+    if inducer.rules_ is None:
+        raise RuntimeError("Індукція не повернула набір правил.")
+    compressor = RuleCompressor(f_min=0.95, c_min=0.95)
+    compressor.compress(
+        inducer.rules_,
+        (Z_validation, y_model_validation),
+        output_dir=output_dir,
+    )
+    if compressor.rules_ is None:
+        raise RuntimeError("Стиснення не повернуло фінальний набір правил.")
+
+    predicate_names = _read_attribute_names(dataset, DATASETS_DIR / dataset)
+    if len(predicate_names) != B_train.shape[1]:
+        raise ValueError(
+            f"Кількість назв атрибутів {dataset} не відповідає семантичним векторам."
+        )
+    registry: list[dict[str, Any]] = [
+        {
+            "selected_position": position,
+            "attribute_index": attribute_index,
+            "name": predicate_names[attribute_index],
+        }
+        for position, attribute_index in enumerate(selected_indices)
+    ]
+    (output_dir / "attribute_registry.json").write_text(
+        json.dumps(registry, indent=2),
+        encoding="utf-8",
+    )
+    (output_dir / "explainer_config.json").write_text(
+        json.dumps(
+            {
+                "dataset": dataset,
+                "model": model_name,
+                "seed": seed,
+                "selected_attribute_count": k,
+                "selected_attribute_indices": selected_indices,
+                "discretization_method": discretizer.method,
+                "discretization_bins": discretizer.n_bins,
+                "rule_count_before_compression": len(inducer.rules_),
+                "rule_count_after_compression": len(compressor.rules_ or ()),
+                "validation_fidelity": compressor.fidelity_,
+                "validation_coverage": compressor.coverage_,
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    rules_path = output_dir / "rules.json"
+    if not rules_path.is_file():
+        raise RuntimeError("Стиснення не створило фінальний файл rules.json.")
+    return rules_path
+
+fit_explainer()
