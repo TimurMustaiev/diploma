@@ -41,7 +41,7 @@ class AttributeSelectionResult(NamedTuple):
 
 
 class AttributeSelector:
-    """Послідовно ранжує атрибути за формулами (2.10)–(2.13).
+    """Послідовно ранжує атрибути.
 
     Взаємну інформацію оцінює ``sklearn.feature_selection.mutual_info_classif``
     (оцінювач k-найближчих сусідів для неперервних атрибутів).
@@ -151,13 +151,13 @@ class AttributeSelector:
                 validation_targets,
                 validation_predictions,
             ) = self._as_validation_data(validation_data, values.shape[1])
-            validation_components, validation_correlations = self._component_values(
+            validation_components, validation_correlations = self._calc_components(
                 validation_values,
                 validation_targets,
                 validation_predictions,
             )
 
-        component_values, absolute_correlations = self._component_values(
+        component_values, absolute_correlations = self._calc_components(
             values,
             targets,
             predictions,
@@ -292,7 +292,7 @@ class AttributeSelector:
             )
         return values, targets, predictions
 
-    def _component_values(
+    def _calc_components(
         self,
         values: NDArray[np.float64],
         targets: NDArray,
