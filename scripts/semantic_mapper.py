@@ -19,15 +19,11 @@ class SemanticMapper:
     def __init__(
         self,
         regression_type: RegressionType = "ridge",
-        alpha: float = 1.0,
     ) -> None:
         if regression_type not in {"ridge", "lasso"}:
             raise ValueError("regression_type має бути 'ridge' або 'lasso'.")
-        if not np.isfinite(alpha) or alpha <= 0:
-            raise ValueError("alpha має бути скінченним додатним числом.")
 
         self.regression_type = regression_type
-        self.alpha = alpha
         self.transition_matrix_: NDArray[np.float64] | None = None
         self.n_features_in_: int | None = None
         self.selected_alpha_: float | None = None
@@ -37,9 +33,9 @@ class SemanticMapper:
         self,
         A_train: ArrayLike,
         B_train: ArrayLike,
-        A_val: ArrayLike | None = None,
-        B_val: ArrayLike | None = None,
-        alpha_candidates: ArrayLike | None = None,
+        A_val: ArrayLike,
+        B_val: ArrayLike,
+        alpha_candidates: ArrayLike,
         *,
         output_dir: Path,
     ) -> SemanticMapper:
@@ -55,46 +51,37 @@ class SemanticMapper:
         if A.shape[1] == 0 or B.shape[1] == 0:
             raise ValueError("Матриці навчання мають містити принаймні одну ознаку.")
 
-        if (A_val is None) != (B_val is None):
-            raise ValueError("A_val і B_val потрібно передавати разом.")
-        if A_val is None:
-            if alpha_candidates is not None:
-                raise ValueError("alpha_candidates можна задавати лише з валідаційною вибіркою.")
-            selected_alpha = self.alpha
-        else:
-            validation_features = self._as_matrix(A_val, "A_val")
-            validation_targets = self._as_matrix(B_val, "B_val")
-            if validation_features.shape[1] != A.shape[1]:
-                raise ValueError("A_val має містити стільки ж ознак, скільки A_train.")
-            if validation_targets.shape != (
-                validation_features.shape[0],
-                B.shape[1],
-            ):
-                raise ValueError("B_val має відповідати розмірностям A_val і B_train.")
+        validation_features = self._as_matrix(A_val, "A_val")
+        validation_targets = self._as_matrix(B_val, "B_val")
+        if validation_features.shape[1] != A.shape[1]:
+            raise ValueError("A_val має містити стільки ж ознак, скільки A_train.")
+        if validation_targets.shape != (
+            validation_features.shape[0],
+            B.shape[1],
+        ):
+            raise ValueError("B_val має відповідати розмірностям A_val і B_train.")
 
-            candidates = self._validate_alpha_candidates(alpha_candidates)
-            selected_alpha = candidates[0]
-            best_error = float("inf")
-            best_transition: NDArray[np.float64] | None = None
-            for candidate in candidates:
-                candidate_transition = self._fit_transition(A, B, candidate)
-                predictions = validation_features @ candidate_transition
-                attribute_errors = np.mean(
-                    np.abs(validation_targets - predictions),
-                    axis=0,
-                )
-                error = float(np.mean(attribute_errors))
-                self.validation_scores_[candidate] = error
-                if error < best_error:
-                    selected_alpha = candidate
-                    best_error = error
-                    best_transition = candidate_transition
-            if best_transition is None:
-                raise RuntimeError("Не вдалося оцінити жодного значення alpha.")
-            transition = best_transition
+        candidates = self._validate_alpha_candidates(alpha_candidates)
+        selected_alpha = candidates[0]
+        best_error = float("inf")
+        best_transition: NDArray[np.float64] | None = None
+        for candidate in candidates:
+            candidate_transition = self._fit_transition(A, B, candidate)
+            predictions = validation_features @ candidate_transition
+            attribute_errors = np.mean(
+                np.abs(validation_targets - predictions),
+                axis=0,
+            )
+            error = float(np.mean(attribute_errors))
+            self.validation_scores_[candidate] = error
+            if error < best_error:
+                selected_alpha = candidate
+                best_error = error
+                best_transition = candidate_transition
+        if best_transition is None:
+            raise RuntimeError("Не вдалося оцінити жодного значення alpha.")
+        transition = best_transition
 
-        if A_val is None:
-            transition = self._fit_transition(A, B, selected_alpha)
         self.transition_matrix_ = transition
         self.n_features_in_ = A.shape[1]
         self.selected_alpha_ = selected_alpha
@@ -172,17 +159,9 @@ class SemanticMapper:
 
     def _validate_alpha_candidates(
         self,
-        alpha_candidates: ArrayLike | None,
+        alpha_candidates: ArrayLike,
     ) -> tuple[float, ...]:
-        values = (
-            np.logspace(
-                np.log10(DEFAULT_ALPHA_MIN),
-                np.log10(DEFAULT_ALPHA_MAX),
-                num=DEFAULT_ALPHA_GRID_SIZE,
-            )
-            if alpha_candidates is None
-            else np.asarray(alpha_candidates, dtype=np.float64)
-        )
+        values = np.asarray(alpha_candidates, dtype=np.float64)
         if values.ndim != 1 or values.size == 0:
             raise ValueError("alpha_candidates має містити хоча б одне значення.")
         candidates = tuple(float(value) for value in values)

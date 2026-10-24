@@ -117,6 +117,11 @@ def fit_explainer(
     A_validation = validation_data["features"]
     B_validation = validation_data["semantics"]
     labels_validation = validation_data["labels"]
+    alpha_candidates = np.logspace(
+        np.log10(0.001),
+        np.log10(1000),
+        num=100,
+    )
     if B_train.shape[1] < k:
         raise ValueError(
             f"k={k} перевищує кількість атрибутів {dataset} ({B_train.shape[1]})."
@@ -140,9 +145,12 @@ def fit_explainer(
                 predictions.append(logits.argmax(dim=1).cpu().numpy())
         return np.concatenate(predictions)
 
-    mapper = SemanticMapper(alpha=1.0).fit(
+    mapper = SemanticMapper().fit(
         A_train,
         B_train,
+        A_validation,
+        B_validation,
+        alpha_candidates,
         output_dir=output_dir,
     )
     B_hat_train = mapper.transform(A_train)
@@ -158,9 +166,12 @@ def fit_explainer(
         ]
     )
     with tempfile.TemporaryDirectory(dir=output_dir) as temporary_dir:
-        bootstrap_mapper = SemanticMapper(alpha=1.0).fit(
+        bootstrap_mapper = SemanticMapper().fit(
             A_train[bootstrap_indices],
             B_train[bootstrap_indices],
+            A_validation,
+            B_validation,
+            alpha_candidates,
             output_dir=Path(temporary_dir),
         )
         reconstructed_runs = np.stack(
