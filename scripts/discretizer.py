@@ -1,5 +1,3 @@
-"""Дискретизація вибраних неперервних семантичних ознак."""
-
 from __future__ import annotations
 
 import json
@@ -8,9 +6,6 @@ from typing import Literal
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
-
-
-DiscretizationMethod = Literal["quantile", "entropy"]
 
 
 class Discretizer:
@@ -23,7 +18,7 @@ class Discretizer:
 
     def __init__(
         self,
-        method: DiscretizationMethod = "quantile",
+        method: Literal["quantile", "entropy"] = "quantile",
         n_bins: int = 3,
     ) -> None:
         if method not in {"quantile", "entropy"}:
@@ -127,19 +122,11 @@ class Discretizer:
             )
         return discretized
 
-    # def fit_transform(
-    #     self,
-    #     B_hat_train: ArrayLike,
-    #     y_train: ArrayLike | None = None,
-    # ) -> NDArray[np.int64]:
-    #     """Навчити пороги на навчальній частині та повернути її категорії."""
-    #     return self.fit(B_hat_train, y_train).transform(B_hat_train)
-
     def _quantile_thresholds(
         self,
         feature: NDArray[np.float64],
     ) -> NDArray[np.float64]:
-        # Рівномірні квантили дають однакову верхню межу кількості інтервалів
+        # Рівномірні квантилі дають однакову верхню межу кількості інтервалів
         # для всіх ознак. Повторні квантилі та межі на краях діапазону не
         # створюють порожніх інтервалів; крайній квантиль переносимо в проміжок
         # між двома найбільшими спостереженими значеннями, якщо це можливо.
