@@ -26,6 +26,8 @@ from scripts.rule_compressor import RuleCompressor
 from scripts.rule_inducer import RuleInducer
 from scripts.semantic_mapper import SemanticMapper
 
+TRANSITION_BOOTSTRAP_RUNS = 5
+
 
 def _read_attribute_names(dataset: str, dataset_dir: Path) -> list[str]:
     """Зчитати назви атрибутів у порядку їхніх семантичних стовпців."""
@@ -154,34 +156,36 @@ def fit_explainer(
         alpha_candidates,
         output_dir=output_dir,
     )
+    print("Матрицю переходу навчено")
     B_hat_train = mapper.transform(A_train)
     B_hat_validation = mapper.transform(A_validation)
 
-    # Другий запуск для подальшого обрахунку стабільності при відборі атрибутів
+    #Повторні навчання T для обрахунку стабільності при відборі атрибутів
     rng = np.random.default_rng(seed)
-    bootstrap_indices = np.concatenate(
-        [
-            rng.choice(indices, size=indices.size, replace=True)
-            for label in np.unique(labels_train)
-            if (indices := np.flatnonzero(labels_train == label)).size
-        ]
-    )
+    reconstructed_runs = []
+    validation_runs = []
     with tempfile.TemporaryDirectory(dir=output_dir) as temporary_dir:
-        bootstrap_mapper = SemanticMapper().fit(
-            A_train[bootstrap_indices],
-            B_train[bootstrap_indices],
-            A_validation,
-            B_validation,
-            alpha_candidates,
-            output_dir=Path(temporary_dir),
-        )
-        reconstructed_runs = np.stack(
-            [B_hat_train, bootstrap_mapper.transform(A_train)]
-        )
-        validation_runs = np.stack(
-            [B_hat_validation, bootstrap_mapper.transform(A_validation)]
-        )
-    print("Матрицю переходу навчено")
+        for _ in range(TRANSITION_BOOTSTRAP_RUNS):
+            bootstrap_indices = np.concatenate(
+                [
+                    rng.choice(indices, size=indices.size, replace=True)
+                    for label in np.unique(labels_train)
+                    if (indices := np.flatnonzero(labels_train == label)).size
+                ]
+            )
+            bootstrap_mapper = SemanticMapper().fit(
+                A_train[bootstrap_indices],
+                B_train[bootstrap_indices],
+                A_validation,
+                B_validation,
+                alpha_candidates,
+                output_dir=Path(temporary_dir),
+            )
+            reconstructed_runs.append(bootstrap_mapper.transform(A_train))
+            validation_runs.append(bootstrap_mapper.transform(A_validation))
+            print(f"Навчено матрицю переходу bootstrap-вибірки #{_+1}")
+    reconstructed_runs = np.stack(reconstructed_runs)
+    validation_runs = np.stack(validation_runs)
 
     selection = AttributeSelector(random_state=seed).fit(
         B_train,

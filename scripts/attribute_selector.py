@@ -102,7 +102,8 @@ class AttributeSelector:
 
         ``attributes`` має форму (зразки, атрибути), а
         ``reconstructed_runs`` — (запуски, зразки, атрибути). Кожен запуск
-        містить реконструкцію матриці ``attributes`` з окремим початковим станом.
+        містить реконструкцію матриці ``attributes`` через окремо навчену
+        матрицю переходу.
         ``validation_data`` — необов'язкова трійка
         (validation_attributes, validation_labels, validation_reconstructed_runs).
         Якщо її передано, ваги вибираються на сітці з кроком 0,1; інакше
