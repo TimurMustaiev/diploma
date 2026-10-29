@@ -27,6 +27,7 @@ from scripts.rule_inducer import RuleInducer
 from scripts.semantic_mapper import SemanticMapper
 
 TRANSITION_BOOTSTRAP_RUNS = 5
+RULE_COMPRESSION_VALIDATION_MARGIN = 0.025
 
 
 def _read_attribute_names(dataset: str, dataset_dir: Path) -> list[str]:
@@ -220,7 +221,9 @@ def fit_explainer(
     if inducer.rules_ is None:
         raise RuntimeError("Індукція не повернула набір правил.")
     print("Сформовано правила")
-    compressor = RuleCompressor(f_min=0.95, c_min=0.95)
+    compressor = RuleCompressor(
+        validation_margin=RULE_COMPRESSION_VALIDATION_MARGIN
+    )
     compressor.compress(
         inducer.rules_,
         (Z_validation, y_model_validation),
@@ -312,6 +315,14 @@ def fit_explainer(
                 "discretization_bins": discretizer.n_bins,
                 "rule_count_before_compression": len(inducer.rules_),
                 "rule_count_after_compression": len(compressor.rules_ or ()),
+                "validation_fidelity_before_compression": (
+                    compressor.fidelity_before_compression_
+                ),
+                "validation_coverage_before_compression": (
+                    compressor.coverage_before_compression_
+                ),
+                "fidelity_min": compressor.f_min,
+                "coverage_min": compressor.c_min,
                 "validation_fidelity": compressor.fidelity_,
                 "validation_coverage": compressor.coverage_,
             },

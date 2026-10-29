@@ -45,9 +45,12 @@ class RuleCompressor:
         f_min: float = 0.95,
         c_min: float = 0.95,
         eta: float = 1.0,
+        validation_margin: float | None = None,
     ) -> None:
         self._validate_threshold(f_min, "f_min")
         self._validate_threshold(c_min, "c_min")
+        if validation_margin is not None:
+            self._validate_threshold(validation_margin, "validation_margin")
         if (
             isinstance(eta, bool)
             or not isinstance(eta, (int, float, np.integer, np.floating))
@@ -59,10 +62,15 @@ class RuleCompressor:
         self.f_min = float(f_min)
         self.c_min = float(c_min)
         self.eta = float(eta)
+        self.validation_margin = (
+            None if validation_margin is None else float(validation_margin)
+        )
         self.rules_: tuple[Rule, ...] | None = None
         self.log_: tuple[CompressionLogEntry, ...] | None = None
         self.fidelity_: float | None = None
         self.coverage_: float | None = None
+        self.fidelity_before_compression_: float | None = None
+        self.coverage_before_compression_: float | None = None
 
     def compress(
         self,
@@ -82,6 +90,8 @@ class RuleCompressor:
         self.log_ = None
         self.fidelity_ = None
         self.coverage_ = None
+        self.fidelity_before_compression_ = None
+        self.coverage_before_compression_ = None
 
         rules = self._as_rules(R)
         features, targets = self._as_validation_data(validation_data)
@@ -108,6 +118,11 @@ class RuleCompressor:
         fidelity, coverage, active_rules = self._metrics(
             compressed, patterns, targets
         )
+        self.fidelity_before_compression_ = fidelity
+        self.coverage_before_compression_ = coverage
+        if self.validation_margin is not None:
+            self.f_min = max(0.0, fidelity - self.validation_margin)
+            self.c_min = max(0.0, coverage - self.validation_margin)
 
         while True:
             changed = False
