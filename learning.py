@@ -21,6 +21,7 @@ from scripts.classifier import (
     Classifier,
 )
 from scripts.discretizer import Discretizer
+from scripts.explanation import calculate_rule_metrics
 from scripts.rule_compressor import RuleCompressor
 from scripts.rule_inducer import RuleInducer
 from scripts.semantic_mapper import SemanticMapper
@@ -66,18 +67,18 @@ def fit_explainer(
     epochs: int = 5,
     batch_size: int = 32,
     learning_rate: float = 1e-4,
-    validation_fraction: float = 0.1,
+    validation_fraction: float = 0.15,
     seed: int = 42,
     num_workers: int = 0,
     pretrained: bool = True,
 ) -> Path:
     """Навчити класифікатор і повний пайплайн правил для вибраного набору.
 
-    AwA2 використовує офіційні 40 навчальних класів і розбиває їхні зображення
-    на train, validation та test. CUB використовує офіційне розбиття зображень,
-    а SUN — випадкове розбиття зі стратифікацією за класами. Усі постійні
-    артефакти зберігаються в теці конфігурації класифікатора; повертається шлях
-    до ``rules.json``.
+    AwA2 розбиває зображення всіх 50 класів на train, validation і test.
+    CUB використовує офіційне розбиття зображень, а SUN — випадкове розбиття
+    зі стратифікацією за класами. Списки розбиттів зберігаються в корені
+    проєкту, а постійні артефакти моделі — в теці конфігурації класифікатора.
+    Повертається шлях до ``rules.json``.
     """
     if dataset not in DATASETS:
         raise ValueError(f"dataset має бути одним із: {', '.join(DATASETS)}.")
@@ -95,11 +96,11 @@ def fit_explainer(
         seed=seed,
         num_workers=num_workers,
         pretrained=pretrained,
-        awa2_closed_set=dataset == "AwA2",
     )
     output_dir = config_path.parent
     config = classifier.config
     class_names = np.asarray(config["classifier_classes"], dtype=str)
+    print("Модель збережено")
 
     def load_split(split: str) -> dict[str, np.ndarray]:
         with np.load(output_dir / f"latent_{split}.npz") as archive:
@@ -120,7 +121,7 @@ def fit_explainer(
     alpha_candidates = np.logspace(
         np.log10(0.001),
         np.log10(1000),
-        num=100,
+        num=50,
     )
     if B_train.shape[1] < k:
         raise ValueError(
@@ -156,7 +157,7 @@ def fit_explainer(
     B_hat_train = mapper.transform(A_train)
     B_hat_validation = mapper.transform(A_validation)
 
-    # Compare the full-data mapping with an independent class-stratified bootstrap.
+    # Другий запуск для подальшого обрахунку стабільності при відборі атрибутів
     rng = np.random.default_rng(seed)
     bootstrap_indices = np.concatenate(
         [
@@ -180,6 +181,7 @@ def fit_explainer(
         validation_runs = np.stack(
             [B_hat_validation, bootstrap_mapper.transform(A_validation)]
         )
+    print("Матрицю переходу навчено")
 
     selection = AttributeSelector(random_state=seed).fit(
         B_train,
@@ -196,6 +198,7 @@ def fit_explainer(
     ]
     B_hat_train_selected = B_hat_train[:, selected_indices]
     B_hat_validation_selected = B_hat_validation[:, selected_indices]
+    print("Семантичні атрибути відібрано")
 
     discretizer = Discretizer(method="quantile", n_bins=3).fit(
         B_hat_train_selected,
@@ -204,12 +207,15 @@ def fit_explainer(
     Z_train = discretizer.Z_train_
     if Z_train is None:
         raise RuntimeError("Не вдалося дискретизувати навчальні семантичні ознаки.")
-    Z_validation = discretizer.transform(B_hat_validation_selected)
+    validation_bins = discretizer.transform(B_hat_validation_selected)
+    Z_validation = np.asarray(("low", "mid", "high"))[validation_bins]
+    print("Дискредитовано відібрані атрибути")
     y_model_train = class_names[predict_classes(A_train)]
     y_model_validation = class_names[predict_classes(A_validation)]
     inducer = RuleInducer().fit(Z_train, y_model_train)
     if inducer.rules_ is None:
         raise RuntimeError("Індукція не повернула набір правил.")
+    print("Сформовано правила")
     compressor = RuleCompressor(f_min=0.95, c_min=0.95)
     compressor.compress(
         inducer.rules_,
@@ -218,6 +224,17 @@ def fit_explainer(
     )
     if compressor.rules_ is None:
         raise RuntimeError("Стиснення не повернуло фінальний набір правил.")
+    print("Стиснуто правила")
+
+    serialized_rules = [
+        {"conditions": rule.conditions, "decision": rule.decision}
+        for rule in compressor.rules_
+    ]
+    rule_metrics = calculate_rule_metrics(
+        serialized_rules,
+        Z_validation,
+        y_model_validation,
+    )
 
     predicate_names = _read_attribute_names(dataset, DATASETS_DIR / dataset)
     if len(predicate_names) != B_train.shape[1]:
@@ -234,6 +251,49 @@ def fit_explainer(
     ]
     (output_dir / "attribute_registry.json").write_text(
         json.dumps(registry, indent=2),
+        encoding="utf-8",
+    )
+    ranked_rule_indices = sorted(
+        range(len(compressor.rules_)),
+        key=lambda index: (
+            -rule_metrics[index]["consistency"],
+            -rule_metrics[index]["coverage"],
+            index,
+        ),
+    )
+    (output_dir / "rule_metrics.json").write_text(
+        json.dumps(
+            {
+                "evaluation_split": "validation",
+                "ranking": [
+                    "consistency_desc",
+                    "coverage_desc",
+                    "rule_index_asc",
+                ],
+                "rules": [
+                    {
+                        "rank": rank,
+                        "rule_index": rule_index,
+                        "decision": serialized_rules[rule_index]["decision"],
+                        "conditions": [
+                            {
+                                "attribute_index": attribute_index,
+                                "attribute": predicate_names[
+                                    selected_indices[attribute_index]
+                                ],
+                                "category": category,
+                            }
+                            for attribute_index, category in serialized_rules[
+                                rule_index
+                            ]["conditions"]
+                        ],
+                        **rule_metrics[rule_index],
+                    }
+                    for rank, rule_index in enumerate(ranked_rule_indices, start=1)
+                ],
+            },
+            indent=2,
+        ),
         encoding="utf-8",
     )
     (output_dir / "explainer_config.json").write_text(
@@ -260,4 +320,6 @@ def fit_explainer(
         raise RuntimeError("Стиснення не створило фінальний файл rules.json.")
     return rules_path
 
-fit_explainer()
+
+if __name__ == "__main__":
+    fit_explainer()
