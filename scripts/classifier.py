@@ -31,7 +31,6 @@ MODELS = ("resnet18", "resnet50")
 IMAGE_SIZE = 224
 IMAGE_MEAN = (0.485, 0.456, 0.406)
 IMAGE_STD = (0.229, 0.224, 0.225)
-MAX_TRAIN_IMAGES = 1000
 
 
 class ImageSamples(Dataset):
@@ -104,11 +103,10 @@ class Classifier:
         epochs: int = 10,
         batch_size: int = 32,
         learning_rate: float = 1e-4,
-        validation_fraction: float = 0.1,
+        validation_fraction: float = 0.15,
         seed: int = 42,
         num_workers: int = 0,
         pretrained: bool = True,
-        awa2_closed_set: bool = False,
     ) -> Path:
         """Навчити модель, обрати її за валідацією та зберегти конфігурацію й ознаки."""
         if epochs < 1 or batch_size < 1 or num_workers < 0:
@@ -128,16 +126,8 @@ class Classifier:
             metadata,
             validation_fraction,
             seed,
-            awa2_closed_set=awa2_closed_set,
+            split_file=DATASETS_DIR / "splits" / f"{self.dataset}.json",
         )
-
-        #-----
-        if MAX_TRAIN_IMAGES is not None:
-            splits["train"] = random.sample(
-                splits["train"],
-                k=min(MAX_TRAIN_IMAGES, len(splits["train"])),
-            )
-        #-----
 
         class_to_target = {
             classes.index(name): index for index, name in enumerate(classifier_classes)
@@ -180,13 +170,9 @@ class Classifier:
         output_dir = MODEL_CONFIGS_DIR / self.model_name / self.dataset
         output_dir.mkdir(parents=True, exist_ok=True)
         if self.dataset == "AwA2":
-            split_strategy = (
-                "within_class_train_validation_test"
-                if awa2_closed_set
-                else "official_class_holdout"
-            )
+            split_strategy = "within_class_stratified_70_15_15"
         elif self.dataset == "CUB_200_2011":
-            split_strategy = "official_image_split"
+            split_strategy = "official_image_split_with_stratified_validation"
         else:
             split_strategy = "random_class_stratified"
         config = {
@@ -215,13 +201,12 @@ class Classifier:
             "test_accuracy": None,
         }
         torch.save({"state_dict": best_state}, output_dir / config["checkpoint"])
-        if self.dataset != "AwA2" or awa2_closed_set:
-            test_loader = self._loader(
-                splits["test"], self.transform, class_to_target, batch_size, False, num_workers
-            )
-            config["test_accuracy"] = self._evaluate(test_loader)["accuracy"]
+        test_loader = self._loader(
+            splits["test"], self.transform, class_to_target, batch_size, False, num_workers
+        )
+        config["test_accuracy"] = self._evaluate(test_loader)["accuracy"]
 
-        config_path = output_dir / "config.json"
+        config_path = output_dir / "model_config.json"
         config_path.write_text(json.dumps(config, indent=2), encoding="utf-8")
         self.config = config
         for split_name, split_samples in splits.items():

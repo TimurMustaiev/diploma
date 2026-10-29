@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
-from scipy.io import loadmat
 
 import numpy as np
+from scipy.io import loadmat
 
 
 @dataclass
@@ -24,21 +25,22 @@ def _split_class_samples(
     dataset: str,
     validation_fraction: float,
     rng: np.random.Generator,
-    awa2_closed_set: bool,
+    validation_count: int | None = None,
 ) -> tuple[list[Sample], list[Sample], list[Sample]]:
     """Розбити зразки одного класу на train, validation і test."""
     if len(class_samples) < 2:
         raise ValueError("Кожному класу потрібно щонайменше два навчальні зображення.")
     order = rng.permutation(len(class_samples))
-    validation_count = max(1, round(len(class_samples) * validation_fraction))
+    if validation_count is None:
+        validation_count = max(1, round(len(class_samples) * validation_fraction))
     train, validation, test = [], [], []
-    if dataset == "AwA2" and awa2_closed_set:
+    if dataset == "AwA2":
         if len(class_samples) < 3:
             raise ValueError(
                 "Кожному класу AwA2 потрібно щонайменше три зображення "
                 "для train, validation і test."
             )
-        test_count = max(1, round(len(class_samples) * 0.2))
+        test_count = max(1, round(len(class_samples) * 0.15))
         if validation_count + test_count >= len(class_samples):
             raise ValueError(
                 "Недостатньо зображень AwA2 для непорожніх train, validation і test."
@@ -69,6 +71,151 @@ def _split_class_samples(
     return train, validation, test
 
 
+def _stratified_validation_counts(
+    class_samples: dict[int, list[Sample]],
+    validation_fraction: float,
+    rng: np.random.Generator,
+) -> dict[int, int]:
+    """Розподілити округлення валідаційної частки між класами."""
+    sizes = {class_id: len(samples) for class_id, samples in class_samples.items()}
+    if any(size < 2 for size in sizes.values()):
+        raise ValueError("Кожному класу CUB потрібно щонайменше два train-зображення.")
+
+    counts = {
+        class_id: min(size - 1, max(1, int(size * validation_fraction)))
+        for class_id, size in sizes.items()
+    }
+    target_count = min(
+        sum(size - 1 for size in sizes.values()),
+        max(len(sizes), round(sum(sizes.values()) * validation_fraction)),
+    )
+    remaining = target_count - sum(counts.values())
+
+    # Largest remainders keep each class proportional while matching the global target.
+    tie_order = rng.permutation(sorted(sizes))
+    tie_rank = {class_id: rank for rank, class_id in enumerate(tie_order)}
+    class_order = sorted(
+        sizes,
+        key=lambda class_id: (
+            -(sizes[class_id] * validation_fraction % 1),
+            tie_rank[class_id],
+        ),
+    )
+    for class_id in class_order:
+        if remaining == 0:
+            break
+        if counts[class_id] < sizes[class_id] - 1:
+            counts[class_id] += 1
+            remaining -= 1
+    if remaining:
+        raise ValueError("Не вдалося розподілити валідаційні зображення CUB.")
+    return counts
+
+
+def _load_saved_splits(
+    split_file: Path,
+    dataset: str,
+    samples: list[Sample],
+    classes: list[str],
+    metadata: dict[str, Any],
+    validation_fraction: float,
+    seed: int,
+) -> dict[str, list[Sample]]:
+    """Завантажити та перевірити збережений список ідентифікаторів зображень."""
+    data = json.loads(split_file.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"Файл розбиття має некоректний формат: {split_file}.")
+    if (
+        data.get("dataset") != dataset
+        or data.get("seed") != seed
+        or data.get("validation_fraction") != validation_fraction
+    ):
+        raise ValueError(
+            f"Параметри збереженого розбиття {split_file.name} не збігаються "
+            "з поточним запуском. Видаліть цей файл, щоб створити розбиття заново."
+        )
+
+    sample_by_id = {sample.sample_id: sample for sample in samples}
+    if len(sample_by_id) != len(samples):
+        raise ValueError("Ідентифікатори зображень датасету мають бути унікальними.")
+    try:
+        split_ids = data["splits"]
+        splits = {
+            name: [sample_by_id[sample_id] for sample_id in split_ids[name]]
+            for name in ("train", "val", "test")
+        }
+    except (KeyError, TypeError) as error:
+        raise ValueError(f"Файл розбиття має некоректний формат: {split_file}.") from error
+
+    flattened_ids = [
+        sample.sample_id
+        for split in splits.values()
+        for sample in split
+    ]
+    if len(flattened_ids) != len(set(flattened_ids)) or set(flattened_ids) != set(
+        sample_by_id
+    ):
+        raise ValueError(
+            f"Файл розбиття {split_file} повинен містити кожне зображення рівно один раз."
+        )
+    if any(not split for split in splits.values()):
+        raise ValueError(f"Файл розбиття {split_file} містить порожню частину.")
+
+    if dataset == "AwA2":
+        expected_classes = set(range(len(classes)))
+        if any(
+            {sample.class_id for sample in split} != expected_classes
+            for split in splits.values()
+        ):
+            raise ValueError(
+                f"Кожен клас AwA2 має бути представлений у всіх частинах: {split_file}."
+            )
+        class_sizes = {
+            class_id: sum(sample.class_id == class_id for sample in samples)
+            for class_id in expected_classes
+        }
+        for class_id, class_size in class_sizes.items():
+            expected_counts = {
+                "val": max(1, round(class_size * 0.15)),
+                "test": max(1, round(class_size * 0.15)),
+            }
+            if any(
+                sum(sample.class_id == class_id for sample in splits[name]) != count
+                for name, count in expected_counts.items()
+            ):
+                raise ValueError(
+                    "Розбиття AwA2 має відповідати пропорції 70/15/15: "
+                    f"{split_file}."
+                )
+    elif dataset == "CUB_200_2011":
+        official_train = set(metadata["train_ids"])
+        if {sample.sample_id for sample in splits["test"]} != (
+            set(sample_by_id) - official_train
+        ):
+            raise ValueError(
+                f"Тестова частина CUB має збігатися з офіційним поділом: {split_file}."
+            )
+        class_train: dict[int, list[Sample]] = defaultdict(list)
+        for sample in samples:
+            if sample.sample_id in official_train:
+                class_train[sample.class_id].append(sample)
+        expected_validation_counts = _stratified_validation_counts(
+            class_train,
+            validation_fraction,
+            np.random.default_rng(seed),
+        )
+        actual_validation_counts = {
+            class_id: sum(sample.class_id == class_id for sample in splits["val"])
+            for class_id in class_train
+        }
+        if actual_validation_counts != expected_validation_counts:
+            raise ValueError(
+                "Валідаційна частина CUB має бути стратифікована за класами: "
+                f"{split_file}."
+            )
+    return splits
+
+
 def make_splits(
     dataset: str,
     samples: list[Sample],
@@ -76,20 +223,30 @@ def make_splits(
     metadata: dict[str, Any],
     validation_fraction: float,
     seed: int,
-    awa2_closed_set: bool = False,
+    split_file: Path | None = None,
 ) -> tuple[dict[str, list[Sample]], list[str]]:
     """Сформувати розбиття датасету з урахуванням офіційних розбиттів."""
-    if awa2_closed_set and dataset != "AwA2":
-        raise ValueError("awa2_closed_set можна використовувати лише з набором AwA2.")
+    if dataset == "AwA2" and validation_fraction != 0.15:
+        raise ValueError("Для AwA2 частка validation має дорівнювати 0.15.")
+    if split_file is not None and split_file.is_file():
+        return (
+            _load_saved_splits(
+                split_file,
+                dataset,
+                samples,
+                classes,
+                metadata,
+                validation_fraction,
+                seed,
+            ),
+            classes,
+        )
+
     rng = np.random.default_rng(seed)
     train_candidates, test = [], []
     if dataset == "AwA2":
-        train_ids = {classes.index(name) for name in metadata["train_classes"]}
-        train_candidates = [sample for sample in samples if sample.class_id in train_ids]
-        if not awa2_closed_set:
-            test_ids = {classes.index(name) for name in metadata["test_classes"]}
-            test = [sample for sample in samples if sample.class_id in test_ids]
-        classifier_classes = metadata["train_classes"]
+        train_candidates = samples
+        classifier_classes = classes
     else:
         official_train = set(metadata.get("train_ids", []))
         train_candidates = [
@@ -108,20 +265,43 @@ def make_splits(
     for sample in train_candidates:
         by_class[sample.class_id].append(sample)
     train, validation = [], []
+    cub_validation_counts = (
+        _stratified_validation_counts(by_class, validation_fraction, rng)
+        if dataset == "CUB_200_2011"
+        else {}
+    )
     for class_samples in by_class.values():
         class_train, class_validation, class_test = _split_class_samples(
             class_samples,
             dataset,
             validation_fraction,
             rng,
-            awa2_closed_set,
+            cub_validation_counts.get(class_samples[0].class_id),
         )
         train.extend(class_train)
         validation.extend(class_validation)
         test.extend(class_test)
     if not train or not validation or not test:
         raise ValueError("Розбиття повинне містити train, validation і test.")
-    return {"train": train, "val": validation, "test": test}, classifier_classes
+    splits = {"train": train, "val": validation, "test": test}
+    if split_file is not None:
+        split_file.write_text(
+            json.dumps(
+                {
+                    "dataset": dataset,
+                    "seed": seed,
+                    "validation_fraction": validation_fraction,
+                    # Save image IDs instead of derived features so all model runs share the same samples.
+                    "splits": {
+                        name: [sample.sample_id for sample in split]
+                        for name, split in splits.items()
+                    },
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+    return splits, classifier_classes
 
 
 def read_classes(path: Path) -> list[str]:
