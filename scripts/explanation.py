@@ -15,7 +15,7 @@ import torch
 from PIL import Image, UnidentifiedImageError
 
 from scripts.classifier import Classifier
-from scripts.rule_evaluator import has_ambiguous_active_rules
+from scripts.rule_evaluator import non_conflicting_active_rules
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,17 +59,19 @@ def calculate_rule_metrics(
                 raise ValueError("Індекс атрибута у правилі виходить за межі матриці.")
             active[rule_index] &= categories[:, feature_index] == value
 
-    unambiguous = np.zeros(categories.shape[0], dtype=bool)
+    decisions = tuple(rule["decision"] for rule in rules)
+    non_conflicting = np.zeros_like(active)
     for sample_index in range(categories.shape[0]):
-        decisions = {
-            rules[rule_index]["decision"]
-            for rule_index in np.flatnonzero(active[:, sample_index])
-        }
-        unambiguous[sample_index] = len(decisions) == 1
+        active_indices = np.flatnonzero(active[:, sample_index]).tolist()
+        for rule_index in non_conflicting_active_rules(
+            decisions,
+            active_indices,
+        ):
+            non_conflicting[rule_index, sample_index] = True
 
     metrics = []
     for rule_index, rule in enumerate(rules):
-        support = active[rule_index] & unambiguous
+        support = non_conflicting[rule_index]
         support_count = int(np.count_nonzero(support))
         consistency = (
             float(np.count_nonzero(predictions[support] == rule["decision"]))
@@ -91,20 +93,23 @@ def choose_active_rule(
     active_indices: list[int],
     rule_metrics: tuple[dict[str, float], ...],
 ) -> tuple[int | None, str | None]:
-    """Відмовитися, якщо пріоритети конфліктних правил різняться максимум на умову."""
+    """Вибрати найпріоритетніше активне правило, якщо немає конфлікту рішень."""
     if not active_indices:
         return None, "Жодне правило не активувалося для цього зображення."
 
-    highest_priority = max(len(rules[index]["conditions"]) for index in active_indices)
-    highest_priority_rules = [
-        index
-        for index in active_indices
-        if len(rules[index]["conditions"]) == highest_priority
-    ]
     priorities = tuple(len(rule["conditions"]) for rule in rules)
     decisions = tuple(rule["decision"] for rule in rules)
-    if has_ambiguous_active_rules(priorities, decisions, active_indices):
-        return None, "Активувалися суперечливі правила з близьким пріоритетом."
+    eligible_indices = non_conflicting_active_rules(
+        decisions,
+        active_indices,
+    )
+    if not eligible_indices:
+        return None, "Жодне активне правило не є неконфліктним."
+
+    highest_priority = max(priorities[index] for index in eligible_indices)
+    highest_priority_rules = [
+        index for index in eligible_indices if priorities[index] == highest_priority
+    ]
 
     selected_index = max(
         highest_priority_rules,
