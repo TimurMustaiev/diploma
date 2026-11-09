@@ -10,7 +10,6 @@ from typing import Any, Hashable
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from scripts.rule_evaluator import has_ambiguous_active_rules
 from scripts.rule_inducer import Rule
 
 
@@ -95,10 +94,8 @@ class RuleCompressor:
 
         rules = self._as_rules(R)
         features, targets = self._as_validation_data(validation_data)
-        patterns = tuple(
-            tuple(self._normalize(value, "Z_validation") for value in sample)
-            for sample in features
-        )
+        for value in features.flat:
+            self._normalize(value, "Z_validation")
         for rule in rules:
             for condition in rule.conditions:
                 if (
@@ -113,17 +110,76 @@ class RuleCompressor:
                 self._normalize(condition[1], "R")
             self._normalize(rule.decision, "R")
 
+        condition_masks: dict[tuple[int, Hashable], NDArray[np.bool_]] = {}
+
+        def get_condition_mask(
+            condition: tuple[int, Hashable],
+        ) -> NDArray[np.bool_]:
+            if condition not in condition_masks:
+                condition_masks[condition] = self._condition_mask(features, condition)
+            return condition_masks[condition]
+
+        def get_rule_mask(rule: Rule) -> NDArray[np.bool_]:
+            mask = np.ones(features.shape[0], dtype=np.bool_)
+            for condition in rule.conditions:
+                mask &= get_condition_mask(condition)
+            return mask
+
         compressed = list(rules)
         log: list[CompressionLogEntry] = []
-        fidelity, coverage, active_rules = self._metrics(
-            compressed, patterns, targets
+        rule_masks = tuple(get_rule_mask(rule) for rule in compressed)
+        active_rules = (
+            np.stack(rule_masks)
+            if rule_masks
+            else np.empty((0, features.shape[0]), dtype=np.bool_)
         )
+        decision_codes, target_codes = self._encode_labels(compressed, targets)
+        priorities = np.asarray(
+            [len(rule.conditions) for rule in compressed],
+            dtype=np.intp,
+        )
+        rule_counts = np.zeros(
+            (
+                int(priorities.max()) + 1 if priorities.size else 1,
+                int(max(decision_codes.max(initial=-1), target_codes.max(initial=-1)))
+                + 1,
+                features.shape[0],
+            ),
+            dtype=np.int32,
+        )
+        priority_totals = np.zeros(
+            (rule_counts.shape[0], features.shape[0]),
+            dtype=np.int32,
+        )
+        for rule_index, mask in enumerate(rule_masks):
+            self._adjust_rule_counts(
+                rule_counts,
+                priority_totals,
+                priorities[rule_index],
+                decision_codes[rule_index],
+                mask,
+                1,
+            )
+
+        sample_indices = np.arange(features.shape[0])
+        covered_samples, agreement_samples = self._sample_outcomes(
+            rule_counts,
+            priority_totals,
+            target_codes,
+            sample_indices,
+        )
+        covered_count = int(np.count_nonzero(covered_samples))
+        agreement_count = int(np.count_nonzero(agreement_samples))
+        fidelity = agreement_count / covered_count if covered_count else 0.0
+        coverage = covered_count / features.shape[0]
         self.fidelity_before_compression_ = fidelity
         self.coverage_before_compression_ = coverage
         if self.validation_margin is not None:
             self.f_min = max(0.0, fidelity - self.validation_margin)
             self.c_min = max(0.0, coverage - self.validation_margin)
 
+        condition_count = sum(priorities)
+        objective = float(condition_count + self.eta * len(compressed))
         while True:
             changed = False
 
@@ -137,16 +193,63 @@ class RuleCompressor:
                         + current.conditions[condition_index + 1 :],
                         current.decision,
                     )
-                    candidate_rules = list(compressed)
-                    candidate_rules[rule_index] = candidate_rule
-                    new_fidelity, new_coverage, new_active = self._metrics(
-                        candidate_rules, patterns, targets
+                    previous_mask = active_rules[rule_index].copy()
+                    candidate_mask = get_rule_mask(candidate_rule)
+                    affected_indices = np.flatnonzero(previous_mask | candidate_mask)
+                    previous_covered = covered_samples[affected_indices].copy()
+                    previous_agreements = agreement_samples[affected_indices].copy()
+                    previous_priority = priorities[rule_index]
+                    decision_code = decision_codes[rule_index]
+
+                    candidate_priority = len(candidate_rule.conditions)
+                    self._adjust_rule_counts(
+                        rule_counts,
+                        priority_totals,
+                        previous_priority,
+                        decision_code,
+                        previous_mask,
+                        -1,
+                    )
+                    self._adjust_rule_counts(
+                        rule_counts,
+                        priority_totals,
+                        candidate_priority,
+                        decision_code,
+                        candidate_mask,
+                        1,
+                    )
+                    active_rules[rule_index] = candidate_mask
+                    priorities[rule_index] = candidate_priority
+                    candidate_covered, candidate_agreements = self._sample_outcomes(
+                        rule_counts,
+                        priority_totals,
+                        target_codes,
+                        affected_indices,
+                    )
+                    new_covered_count = (
+                        covered_count
+                        - int(np.count_nonzero(previous_covered))
+                        + int(np.count_nonzero(candidate_covered))
+                    )
+                    new_agreement_count = (
+                        agreement_count
+                        - int(np.count_nonzero(previous_agreements))
+                        + int(np.count_nonzero(candidate_agreements))
+                    )
+                    new_fidelity = (
+                        new_agreement_count / new_covered_count
+                        if new_covered_count
+                        else 0.0
+                    )
+                    new_coverage = new_covered_count / len(targets)
+                    candidate_objective = float(
+                        condition_count - 1 + self.eta * len(compressed)
                     )
                     accepted, reason = self._is_acceptable(
                         new_fidelity,
                         new_coverage,
-                        self._objective(candidate_rules),
-                        self._objective(compressed),
+                        candidate_objective,
+                        objective,
                     )
                     log.append(
                         self._log_entry(
@@ -159,20 +262,41 @@ class RuleCompressor:
                             new_fidelity,
                             coverage,
                             new_coverage,
-                            self._objective(compressed),
-                            self._objective(candidate_rules),
+                            objective,
+                            candidate_objective,
                             reason,
                         )
                     )
                     if accepted:
-                        compressed = candidate_rules
-                        fidelity, coverage, active_rules = (
-                            new_fidelity,
-                            new_coverage,
-                            new_active,
-                        )
+                        compressed[rule_index] = candidate_rule
+                        fidelity, coverage = new_fidelity, new_coverage
+                        covered_count = new_covered_count
+                        agreement_count = new_agreement_count
+                        covered_samples[affected_indices] = candidate_covered
+                        agreement_samples[affected_indices] = candidate_agreements
+                        condition_count -= 1
+                        objective = candidate_objective
                         changed = True
                     else:
+                        self._adjust_rule_counts(
+                            rule_counts,
+                            priority_totals,
+                            candidate_priority,
+                            decision_code,
+                            candidate_mask,
+                            -1,
+                        )
+                        self._adjust_rule_counts(
+                            rule_counts,
+                            priority_totals,
+                            previous_priority,
+                            decision_code,
+                            previous_mask,
+                            1,
+                        )
+                        active_rules[rule_index] = previous_mask
+                        priorities[rule_index] = previous_priority
+                    if not accepted:
                         condition_index += 1
 
             rule_removed = False
@@ -183,16 +307,53 @@ class RuleCompressor:
                 if redundant_index is None:
                     continue
 
-                candidate_rules = list(compressed)
-                del candidate_rules[redundant_index]
-                new_fidelity, new_coverage, new_active = self._metrics(
-                    candidate_rules, patterns, targets
+                removed_rule = compressed[redundant_index]
+                removed_mask = active_rules[redundant_index]
+                affected_indices = np.flatnonzero(removed_mask)
+                previous_covered = covered_samples[affected_indices].copy()
+                previous_agreements = agreement_samples[affected_indices].copy()
+                removed_priority = priorities[redundant_index]
+                removed_decision = decision_codes[redundant_index]
+                self._adjust_rule_counts(
+                    rule_counts,
+                    priority_totals,
+                    removed_priority,
+                    removed_decision,
+                    removed_mask,
+                    -1,
+                )
+                candidate_covered, candidate_agreements = self._sample_outcomes(
+                    rule_counts,
+                    priority_totals,
+                    target_codes,
+                    affected_indices,
+                )
+                new_covered_count = (
+                    covered_count
+                    - int(np.count_nonzero(previous_covered))
+                    + int(np.count_nonzero(candidate_covered))
+                )
+                new_agreement_count = (
+                    agreement_count
+                    - int(np.count_nonzero(previous_agreements))
+                    + int(np.count_nonzero(candidate_agreements))
+                )
+                new_fidelity = (
+                    new_agreement_count / new_covered_count
+                    if new_covered_count
+                    else 0.0
+                )
+                new_coverage = new_covered_count / len(targets)
+                candidate_objective = float(
+                    condition_count
+                    - len(removed_rule.conditions)
+                    + self.eta * (len(compressed) - 1)
                 )
                 accepted, reason = self._is_acceptable(
                     new_fidelity,
                     new_coverage,
-                    self._objective(candidate_rules),
-                    self._objective(compressed),
+                    candidate_objective,
+                    objective,
                 )
                 log.append(
                     self._log_entry(
@@ -205,21 +366,34 @@ class RuleCompressor:
                         new_fidelity,
                         coverage,
                         new_coverage,
-                        self._objective(compressed),
-                        self._objective(candidate_rules),
+                        objective,
+                        candidate_objective,
                         reason,
                     )
                 )
                 if accepted:
-                    compressed = candidate_rules
-                    fidelity, coverage, active_rules = (
-                        new_fidelity,
-                        new_coverage,
-                        new_active,
-                    )
+                    compressed.pop(redundant_index)
+                    fidelity, coverage = new_fidelity, new_coverage
+                    covered_count = new_covered_count
+                    agreement_count = new_agreement_count
+                    covered_samples[affected_indices] = candidate_covered
+                    agreement_samples[affected_indices] = candidate_agreements
+                    active_rules = np.delete(active_rules, redundant_index, axis=0)
+                    priorities = np.delete(priorities, redundant_index)
+                    decision_codes = np.delete(decision_codes, redundant_index)
+                    condition_count -= len(removed_rule.conditions)
+                    objective = candidate_objective
                     changed = True
                     rule_removed = True
                     break
+                self._adjust_rule_counts(
+                    rule_counts,
+                    priority_totals,
+                    removed_priority,
+                    removed_decision,
+                    removed_mask,
+                    1,
+                )
 
             if not changed:
                 break
@@ -337,40 +511,163 @@ class RuleCompressor:
         patterns: tuple[tuple[Hashable, ...], ...],
         targets: tuple[Hashable, ...],
     ) -> tuple[float, float, tuple[NDArray[np.bool_], ...]]:
-        active_rules: list[NDArray[np.bool_]] = []
-        for rule in rules:
-            mask = np.ones(len(patterns), dtype=np.bool_)
-            for feature_index, value in rule.conditions:
-                mask &= np.asarray(
-                    [pattern[feature_index] == value for pattern in patterns],
-                    dtype=np.bool_,
-                )
-            active_rules.append(mask)
+        features = np.asarray(patterns)
+        active_rules = tuple(
+            RuleCompressor._rule_mask(rule, features) for rule in rules
+        )
+        active_rule_matrix = (
+            np.stack(active_rules)
+            if active_rules
+            else np.empty((0, len(targets)), dtype=np.bool_)
+        )
+        decision_codes, target_codes = RuleCompressor._encode_labels(rules, targets)
+        fidelity, coverage = RuleCompressor._metrics_from_active_rules(
+            rules, active_rule_matrix, decision_codes, target_codes
+        )
+        return fidelity, coverage, active_rules
 
-        covered = 0
-        agreements = 0
-        priorities = tuple(len(rule.conditions) for rule in rules)
-        decisions = tuple(rule.decision for rule in rules)
-        for sample_index, target in enumerate(targets):
-            active_indices = tuple(
-                rule_index
-                for rule_index, mask in enumerate(active_rules)
-                if mask[sample_index]
-            )
-            if not active_indices or has_ambiguous_active_rules(
-                priorities, decisions, active_indices
-            ):
-                continue
+    @staticmethod
+    def _condition_mask(
+        features: NDArray[Any],
+        condition: tuple[int, Hashable],
+    ) -> NDArray[np.bool_]:
+        feature_index, value = condition
+        column = features[:, feature_index]
+        try:
+            mask = np.asarray(np.equal(column, value), dtype=np.bool_)
+        except (TypeError, ValueError):
+            mask = np.asarray([item == value for item in column], dtype=np.bool_)
+        if mask.shape != (features.shape[0],):
+            mask = np.asarray([item == value for item in column], dtype=np.bool_)
+        return mask
 
-            highest_priority_rule = max(
-                active_indices, key=lambda index: priorities[index]
-            )
-            covered += 1
-            agreements += int(decisions[highest_priority_rule] == target)
+    @staticmethod
+    def _rule_mask(
+        rule: Rule,
+        features: NDArray[Any],
+    ) -> NDArray[np.bool_]:
+        mask = np.ones(features.shape[0], dtype=np.bool_)
+        for condition in rule.conditions:
+            mask &= RuleCompressor._condition_mask(features, condition)
+        return mask
 
-        fidelity = agreements / covered if covered else 0.0
-        coverage = covered / len(patterns)
-        return fidelity, coverage, tuple(active_rules)
+    @staticmethod
+    def _metrics_from_active_rules(
+        rules: list[Rule],
+        active_rules: NDArray[np.bool_],
+        decision_codes: NDArray[np.intp],
+        target_codes: NDArray[np.intp],
+    ) -> tuple[float, float]:
+        if not decision_codes.size:
+            return 0.0, 0.0
+
+        priorities = np.asarray(
+            [len(rule.conditions) for rule in rules],
+            dtype=np.intp,
+        )
+        decision_count = int(decision_codes.max(initial=-1)) + 1
+        decision_presence = np.zeros(
+            (
+                int(priorities.max(initial=0)) + 1,
+                decision_count,
+                active_rules.shape[1],
+            ),
+            dtype=np.bool_,
+        )
+        for rule_index, active in enumerate(active_rules):
+            decision_presence[
+                priorities[rule_index], decision_codes[rule_index]
+            ] |= active
+
+        covered, agreements = RuleCompressor._sample_outcomes(
+            decision_presence,
+            np.any(decision_presence, axis=1).astype(np.int32),
+            target_codes,
+            np.arange(active_rules.shape[1]),
+        )
+        covered_count = int(np.count_nonzero(covered))
+        agreement_count = int(np.count_nonzero(agreements))
+
+        fidelity = agreement_count / covered_count if covered_count else 0.0
+        coverage = covered_count / len(target_codes)
+        return fidelity, coverage
+
+    @staticmethod
+    def _sample_outcomes(
+        rule_counts: NDArray[np.int32],
+        priority_totals: NDArray[np.int32],
+        target_codes: NDArray[np.intp],
+        sample_indices: NDArray[np.intp],
+    ) -> tuple[NDArray[np.bool_], NDArray[np.bool_]]:
+        if sample_indices.size == 0:
+            empty = np.empty(0, dtype=np.bool_)
+            return empty, empty
+
+        priority_values = np.arange(rule_counts.shape[0], dtype=np.intp)
+        active_priorities = priority_totals[:, sample_indices] > 0
+        has_active_rule = np.any(active_priorities, axis=0)
+        active_decisions = np.any(
+            np.take(rule_counts, sample_indices, axis=2) > 0,
+            axis=0,
+        )
+        has_single_decision = np.count_nonzero(active_decisions, axis=0) == 1
+        highest_priority = np.max(
+            np.where(
+                active_priorities,
+                priority_values[:, np.newaxis],
+                -1,
+            ),
+            axis=0,
+        )
+        selected_decisions = np.argmax(
+            rule_counts[
+                highest_priority[:, np.newaxis],
+                np.arange(rule_counts.shape[1])[np.newaxis, :],
+                sample_indices[:, np.newaxis],
+            ]
+            > 0,
+            axis=1,
+        )
+
+        covered = has_active_rule & has_single_decision
+        agreements = covered & (
+            selected_decisions == target_codes[sample_indices]
+        )
+        return covered, agreements
+
+    @staticmethod
+    def _adjust_rule_counts(
+        rule_counts: NDArray[np.int32],
+        priority_totals: NDArray[np.int32],
+        priority: int,
+        decision: int,
+        active_samples: NDArray[np.bool_],
+        delta: int,
+    ) -> None:
+        rule_counts[priority, decision, active_samples] += delta
+        priority_totals[priority, active_samples] += delta
+
+    @staticmethod
+    def _encode_labels(
+        rules: list[Rule],
+        targets: tuple[Hashable, ...],
+    ) -> tuple[NDArray[np.intp], NDArray[np.intp]]:
+        label_codes: dict[Hashable, int] = {}
+
+        def encode(
+            values: tuple[Hashable, ...] | list[Hashable],
+        ) -> NDArray[np.intp]:
+            codes = np.empty(len(values), dtype=np.intp)
+            for index, value in enumerate(values):
+                if value not in label_codes:
+                    label_codes[value] = len(label_codes)
+                codes[index] = label_codes[value]
+            return codes
+
+        return (
+            encode([rule.decision for rule in rules]),
+            encode(targets),
+        )
 
     def _objective(self, rules: list[Rule]) -> float:
         # Формула (2.15): мінімізуємо число умов плюс eta, помножене на число правил.
@@ -426,7 +723,7 @@ class RuleCompressor:
     def _redundant_rule_index(
         rules: list[Rule],
         rule_index: int,
-        active_rules: tuple[NDArray[np.bool_], ...],
+        active_rules: NDArray[np.bool_],
     ) -> int | None:
         rule = rules[rule_index]
         if not np.any(active_rules[rule_index]):
