@@ -270,11 +270,38 @@ def fit_explainer(
     if inducer.rules_ is None:
         raise RuntimeError("Індукція не повернула набір правил.")
     print("Сформовано правила")
+    rules_before_compression = tuple(inducer.rules_)
+    rules_before_compression_path = output_dir / "rules_before_compression.json"
+    rules_before_compression_path.write_text(
+        json.dumps(
+            {
+                "rules": [
+                    {
+                        "conditions": [
+                            [
+                                feature_index,
+                                value.item() if isinstance(value, np.generic) else value,
+                            ]
+                            for feature_index, value in rule.conditions
+                        ],
+                        "decision": (
+                            rule.decision.item()
+                            if isinstance(rule.decision, np.generic)
+                            else rule.decision
+                        ),
+                    }
+                    for rule in rules_before_compression
+                ]
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
     compressor = RuleCompressor(
         validation_margin=RULE_COMPRESSION_VALIDATION_MARGIN
     )
     compressor.compress(
-        inducer.rules_,
+        rules_before_compression,
         (Z_validation, y_model_validation),
         output_dir=output_dir,
     )
@@ -292,88 +319,62 @@ def fit_explainer(
         y_model_validation,
     )
 
-    predicate_names = _read_attribute_names(dataset, DATASETS_DIR / dataset)
-    if len(predicate_names) != B_train.shape[1]:
-        raise ValueError(
-            f"Кількість назв атрибутів {dataset} не відповідає семантичним векторам."
-        )
-    registry: list[dict[str, Any]] = [
-        {
-            "selected_position": position,
-            "attribute_index": attribute_index,
-            "name": predicate_names[attribute_index],
-        }
-        for position, attribute_index in enumerate(selected_indices)
-    ]
-    (output_dir / "attribute_registry.json").write_text(
-        json.dumps(registry, indent=2),
-        encoding="utf-8",
+    rules_path = output_dir / "rules.json"
+    if not rules_path.is_file():
+        raise RuntimeError("Стиснення не створило фінальний файл rules.json.")
+
+    test_data = load_split("test")
+    A_test = test_data["features"]
+    B_test = test_data["semantics"]
+    labels_test = test_data["labels"]
+    if (
+        labels_test.ndim != 1
+        or labels_test.size != A_test.shape[0]
+        or not np.issubdtype(labels_test.dtype, np.integer)
+        or np.any(labels_test < 0)
+        or np.any(labels_test >= len(class_names))
+    ):
+        raise ValueError("Мітки test-вибірки не відповідають класам класифікатора.")
+
+    B_hat_test = mapper.transform(A_test)
+    B_hat_test_selected = B_hat_test[:, selected_indices]
+    test_bins = discretizer.transform(B_hat_test_selected)
+    Z_test = np.asarray(("low", "mid", "high"))[test_bins]
+    predicted_classes_test = predict_classes(A_test)
+    y_model_test = class_names[predicted_classes_test]
+    test_fidelity, test_coverage, _ = compressor._metrics(
+        list(compressor.rules_),
+        tuple(tuple(row) for row in Z_test),
+        tuple(y_model_test),
     )
-    ranked_rule_indices = sorted(
-        range(len(compressor.rules_)),
-        key=lambda index: (
-            -rule_metrics[index]["consistency"],
-            -rule_metrics[index]["coverage"],
-            index,
-        ),
-    )
-    (output_dir / "rule_metrics.json").write_text(
+    (output_dir / "experiment_results.json").write_text(
         json.dumps(
             {
-                "evaluation_split": "validation",
-                "ranking": [
-                    "consistency_desc",
-                    "coverage_desc",
-                    "rule_index_asc",
-                ],
-                "rules": [
-                    {
-                        "rank": rank,
-                        "rule_index": rule_index,
-                        "decision": serialized_rules[rule_index]["decision"],
-                        "conditions": [
-                            {
-                                "attribute_index": attribute_index,
-                                "attribute": predicate_names[
-                                    selected_indices[attribute_index]
-                                ],
-                                "category": category,
-                            }
-                            for attribute_index, category in serialized_rules[
-                                rule_index
-                            ]["conditions"]
-                        ],
-                        **rule_metrics[rule_index],
-                    }
-                    for rank, rule_index in enumerate(ranked_rule_indices, start=1)
-                ],
-            },
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
-    (output_dir / "explainer_config.json").write_text(
-        json.dumps(
-            {
-                "dataset": dataset,
-                "model": model_name,
-                "seed": seed,
-                "selected_attribute_count": k,
-                "selected_attribute_indices": selected_indices,
-                "discretization_method": discretizer.method,
-                "discretization_bins": discretizer.n_bins,
-                "rule_count_before_compression": len(inducer.rules_),
-                "rule_count_after_compression": len(compressor.rules_ or ()),
-                "validation_fidelity_before_compression": (
-                    compressor.fidelity_before_compression_
+                "evaluation_split": "test",
+                "classifier_accuracy": float(
+                    np.mean(predicted_classes_test == labels_test)
                 ),
-                "validation_coverage_before_compression": (
-                    compressor.coverage_before_compression_
+                "transition_reconstruction_mae": float(
+                    np.mean(np.abs(B_test - B_hat_test))
                 ),
-                "fidelity_min": compressor.f_min,
-                "coverage_min": compressor.c_min,
-                "validation_fidelity": compressor.fidelity_,
-                "validation_coverage": compressor.coverage_,
+                "rule_count": len(serialized_rules),
+                "average_rule_length": (
+                    float(
+                        np.mean(
+                            [
+                                len(rule["conditions"])
+                                for rule in serialized_rules
+                            ]
+                        )
+                    )
+                    if serialized_rules
+                    else 0.0
+                ),
+                "test_coverage": test_coverage,
+                "test_fidelity": test_fidelity,
+                "val_coverage": compressor.coverage_,
+                "val_fidelity": compressor.fidelity_,
+                "K": k
             },
             indent=2,
         ),
