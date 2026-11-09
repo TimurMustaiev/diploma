@@ -13,10 +13,9 @@ from scipy.io import loadmat
 
 from scripts.attribute_selector import AttributeSelector
 from scripts.classifier import (
-    DATASET_NAME,
     DATASETS,
     DATASETS_DIR,
-    MODEL_NAME,
+    MODEL_CONFIGS_DIR,
     MODELS,
     Classifier,
 )
@@ -384,6 +383,222 @@ def fit_explainer(
         raise RuntimeError("Стиснення не створило фінальний файл rules.json.")
     return rules_path
 
+def fit_explainer_with_integrated_selection_without_compression(
+    *,
+    dataset: str,
+    model_name: str,
+    k: int = 20,
+    epochs: int = 5,
+    batch_size: int = 32,
+    learning_rate: float = 1e-4,
+    validation_fraction: float = 0.15,
+    seed: int = 42,
+    num_workers: int = 0,
+    pretrained: bool = True,
+) -> None:
+    """Відібрати top-k атрибутів інтегральною оцінкою без компресії правил."""
+    if dataset not in DATASETS:
+        raise ValueError(f"dataset має бути одним із: {', '.join(DATASETS)}.")
+    if model_name not in MODELS:
+        raise ValueError(f"model_name має бути одним із: {', '.join(MODELS)}.")
+    if isinstance(k, bool) or not isinstance(k, int) or k < 1:
+        raise ValueError("k має бути додатним цілим числом.")
+    if (
+        isinstance(batch_size, bool)
+        or not isinstance(batch_size, int)
+        or batch_size < 1
+    ):
+        raise ValueError("batch_size має бути додатним цілим числом.")
+
+    classifier_dir = MODEL_CONFIGS_DIR / model_name / dataset
+    config_path = classifier_dir / "model_config.json"
+    checkpoint_path = classifier_dir / "best_model.pt"
+    classifier_files_exist = config_path.is_file() and checkpoint_path.is_file()
+    if config_path.is_file() != checkpoint_path.is_file():
+        raise FileNotFoundError(
+            f"Для завантаження класифікатора потрібні і {config_path.name}, "
+            f"і {checkpoint_path.name} у {classifier_dir}."
+        )
+
+    if classifier_files_exist:
+        missing_latents = [
+            classifier_dir / f"latent_{split}.npz"
+            for split in ("train", "val", "test")
+            if not (classifier_dir / f"latent_{split}.npz").is_file()
+        ]
+        if missing_latents:
+            missing_files = ", ".join(path.name for path in missing_latents)
+            raise FileNotFoundError(
+                f"Знайдено файли класифікатора, але відсутні latent-файли: "
+                f"{missing_files} у {classifier_dir}."
+            )
+        classifier = Classifier.load_configuration(config_path)
+    else:
+        classifier = Classifier(dataset, model_name)
+        config_path = classifier.train_model(
+            epochs=epochs,
+            batch_size=batch_size,
+            learning_rate=learning_rate,
+            validation_fraction=validation_fraction,
+            seed=seed,
+            num_workers=num_workers,
+            pretrained=pretrained,
+        )
+
+    output_dir = config_path.parent
+    class_names = np.asarray(classifier.config["classifier_classes"], dtype=str)
+
+    def load_split(split: str) -> dict[str, np.ndarray]:
+        with np.load(output_dir / f"latent_{split}.npz") as archive:
+            return {
+                "features": archive["latent_vectors"],
+                "labels": archive["class_labels"],
+                "semantics": archive["semantic_targets"],
+            }
+
+    train_data = load_split("train")
+    validation_data = load_split("val")
+    test_data = load_split("test")
+    A_train = train_data["features"]
+    B_train = train_data["semantics"]
+    labels_train = train_data["labels"]
+    A_validation = validation_data["features"]
+    B_validation = validation_data["semantics"]
+    labels_validation = validation_data["labels"]
+    A_test = test_data["features"]
+    B_test = test_data["semantics"]
+    labels_test = test_data["labels"]
+    if B_train.shape[1] < k:
+        raise ValueError(
+            f"k={k} перевищує кількість атрибутів {dataset} ({B_train.shape[1]})."
+        )
+    if (
+        labels_test.ndim != 1
+        or labels_test.size != A_test.shape[0]
+        or not np.issubdtype(labels_test.dtype, np.integer)
+        or np.any(labels_test < 0)
+        or np.any(labels_test >= len(class_names))
+    ):
+        raise ValueError("Мітки test-вибірки не відповідають класам класифікатора.")
+
+    if classifier.model is None:
+        raise RuntimeError("Після навчання не ініціалізовано базовий класифікатор.")
+    model = classifier.model
+
+    def predict_classes(latents: np.ndarray) -> np.ndarray:
+        predictions = []
+        output_layer = model.get_submodule("fc")
+        with torch.inference_mode():
+            for start in range(0, latents.shape[0], batch_size):
+                features = torch.as_tensor(
+                    latents[start : start + batch_size],
+                    dtype=torch.float32,
+                    device=classifier.device,
+                )
+                logits = output_layer(features)
+                predictions.append(logits.argmax(dim=1).cpu().numpy())
+        return np.concatenate(predictions)
+
+    alpha_candidates = np.logspace(np.log10(0.001), np.log10(1000), num=50)
+    transition_path = output_dir / "transition.npz"
+    if transition_path.is_file():
+        mapper = SemanticMapper.load(transition_path)
+        expected_shape = (A_train.shape[1], B_train.shape[1])
+        transition_matrix = mapper.transition_matrix_
+        if transition_matrix is None or transition_matrix.shape != expected_shape:
+            found_shape = (
+                transition_matrix.shape if transition_matrix is not None else None
+            )
+            raise ValueError(
+                f"Розмір матриці переходу має бути {expected_shape}, "
+                f"отримано {found_shape}."
+            )
+    else:
+        mapper = SemanticMapper().fit(
+            A_train,
+            B_train,
+            A_validation,
+            B_validation,
+            alpha_candidates,
+            output_dir=output_dir,
+        )
+
+    B_hat_train = mapper.transform(A_train)
+    rng = np.random.default_rng(seed)
+    reconstructed_runs = []
+    validation_runs = []
+    with tempfile.TemporaryDirectory(dir=output_dir) as temporary_dir:
+        for run_index in range(TRANSITION_BOOTSTRAP_RUNS):
+            bootstrap_indices = np.concatenate(
+                [
+                    rng.choice(indices, size=indices.size, replace=True)
+                    for label in np.unique(labels_train)
+                    if (indices := np.flatnonzero(labels_train == label)).size
+                ]
+            )
+            bootstrap_mapper = SemanticMapper().fit(
+                A_train[bootstrap_indices],
+                B_train[bootstrap_indices],
+                A_validation,
+                B_validation,
+                alpha_candidates,
+                output_dir=Path(temporary_dir),
+            )
+            reconstructed_runs.append(bootstrap_mapper.transform(A_train))
+            validation_runs.append(bootstrap_mapper.transform(A_validation))
+    reconstructed_runs_array = np.stack(reconstructed_runs)
+    validation_runs_array = np.stack(validation_runs)
+
+    selection = AttributeSelector(random_state=seed).fit(
+        B_train,
+        labels_train,
+        reconstructed_runs_array,
+        k=k,
+        validation_data=(B_validation, labels_validation, validation_runs_array),
+        output_dir=output_dir,
+    )
+    selected_indices = [
+        entry.attribute_index
+        for entry in selection.rating
+        if entry.attribute_index in selection.S_K
+    ]
+
+    B_hat_train_selected = B_hat_train[:, selected_indices]
+    B_hat_test = mapper.transform(A_test)
+    reconstruction_mae = float(np.mean(np.abs(B_test - B_hat_test)))
+    B_hat_test_selected = B_hat_test[:, selected_indices]
+    discretizer = Discretizer(method="quantile", n_bins=3).fit(
+        B_hat_train_selected,
+        output_dir=output_dir,
+    )
+    Z_train = discretizer.Z_train_
+    if Z_train is None:
+        raise RuntimeError("Не вдалося дискретизувати відібрані семантичні ознаки.")
+    test_bins = discretizer.transform(B_hat_test_selected)
+    Z_test = np.asarray(("low", "mid", "high"))[test_bins]
+
+    y_model_train = class_names[predict_classes(A_train)]
+    predicted_classes_test = predict_classes(A_test)
+    y_model_test = class_names[predicted_classes_test]
+    inducer = RuleInducer().fit(Z_train, y_model_train)
+    if inducer.rules_ is None:
+        raise RuntimeError("Індукція не повернула набір правил.")
+
+    fidelity, coverage, _ = RuleCompressor._metrics(
+        list(inducer.rules_),
+        tuple(tuple(row) for row in Z_test),
+        tuple(y_model_test),
+    )
+    average_rule_length = (
+        float(np.mean([len(rule.conditions) for rule in inducer.rules_]))
+        if inducer.rules_
+        else 0.0
+    )
+    print(f"Кількість відібраних атрибутів: {len(selected_indices)}")
+    print(f"Кількість правил: {len(inducer.rules_)}")
+    print(f"Середня кількість умов у правилі: {average_rule_length:.4f}")
+    print(f"Покриття на test: {coverage:.4f}")
+    print(f"Fidelity правил до прогнозів моделі ŷ на test: {fidelity:.4f}")
 
 if __name__ == "__main__":
-    fit_explainer()
+    fit_explainer(dataset="AwA2", model_name="resnet50", k=10)
