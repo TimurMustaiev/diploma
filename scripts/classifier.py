@@ -108,7 +108,7 @@ class Classifier:
         num_workers: int = 0,
         pretrained: bool = True,
     ) -> Path:
-        """Навчити модель, обрати її за валідацією та зберегти конфігурацію й ознаки."""
+        """Навчити модель із ранньою зупинкою та зберегти найкращу за валідацією."""
         if epochs < 1 or batch_size < 1 or num_workers < 0:
             raise ValueError("Кількість епох і batch size мають бути додатніми.")
         if not 0 < validation_fraction < 0.8:
@@ -151,6 +151,8 @@ class Classifier:
         optimizer = torch.optim.Adam(self.model.parameters(), lr=learning_rate)
         criterion = nn.CrossEntropyLoss()
         best_accuracy, best_state, best_epoch = -1.0, None, 0
+        epochs_without_improvement = 0
+        patience = 2
 
         for epoch in range(1, epochs + 1):
             self._train_epoch(train_loader, optimizer, criterion)
@@ -158,10 +160,19 @@ class Classifier:
             print(f"Епоха {epoch}/{epochs}: val_accuracy={metrics['accuracy']:.4f}")
             if metrics["accuracy"] > best_accuracy:
                 best_accuracy, best_epoch = metrics["accuracy"], epoch
+                epochs_without_improvement = 0
                 best_state = {
                     key: value.detach().cpu().clone()
                     for key, value in self.model.state_dict().items()
                 }
+            else:
+                epochs_without_improvement += 1
+                if epochs_without_improvement >= patience:
+                    print(
+                        "Рання зупинка: val_accuracy не покращувалася "
+                        f"протягом {patience} епох."
+                    )
+                    break
         if best_state is None:
             raise RuntimeError("Не вдалося отримати контрольну точку моделі.")
         self.model.load_state_dict(best_state)
