@@ -29,6 +29,21 @@ class SemanticMapper:
         self.selected_alpha_: float | None = None
         self.validation_scores_: dict[float, float] = {}
 
+    @classmethod
+    def load(cls, path: Path) -> SemanticMapper:
+        """Завантажити збережену матрицю переходу."""
+        with np.load(path) as archive:
+            transition = np.asarray(archive["transition_matrix"], dtype=np.float64)
+        if transition.ndim != 2 or 0 in transition.shape:
+            raise ValueError("Матриця переходу має бути непорожньою двовимірною матрицею.")
+        if not np.isfinite(transition).all():
+            raise ValueError("Матриця переходу не має містити NaN або нескінченні значення.")
+
+        mapper = cls()
+        mapper.transition_matrix_ = transition
+        mapper.n_features_in_ = transition.shape[0]
+        return mapper
+
     def fit(
         self,
         A_train: ArrayLike,

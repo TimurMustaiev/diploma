@@ -23,7 +23,7 @@ from scripts.classifier import (
 from scripts.discretizer import Discretizer
 from scripts.explanation import calculate_rule_metrics
 from scripts.rule_compressor import RuleCompressor
-from scripts.rule_inducer import RuleInducer
+from scripts.rule_inducer import Rule, RuleInducer
 from scripts.semantic_mapper import SemanticMapper
 
 TRANSITION_BOOTSTRAP_RUNS = 5
@@ -31,19 +31,21 @@ RULE_COMPRESSION_VALIDATION_MARGIN = 0.025
 
 
 def _read_attribute_names(dataset: str, dataset_dir: Path) -> list[str]:
-    """Зчитати назви атрибутів у порядку їхніх семантичних стовпців."""
+    """Read attribute names in the same order as the dataset semantic vectors."""
     if dataset == "AwA2":
-        attribute_file = dataset_dir / "predicates.txt"
         names = []
-        for line in attribute_file.read_text(encoding="utf-8").splitlines():
+        for line in (dataset_dir / "predicates.txt").read_text(
+            encoding="utf-8"
+        ).splitlines():
             parts = line.split(maxsplit=1)
             names.append(parts[1] if len(parts) == 2 and parts[0].isdigit() else line)
         return names
 
     if dataset == "CUB_200_2011":
-        attribute_file = dataset_dir / "attributes.txt"
         names = []
-        for line in attribute_file.read_text(encoding="utf-8").splitlines():
+        for line in (dataset_dir / "attributes.txt").read_text(
+            encoding="utf-8"
+        ).splitlines():
             parts = line.split(maxsplit=1)
             if len(parts) != 2 or not parts[0].isdigit():
                 raise ValueError(f"Некоректний запис атрибута CUB: {line}")
@@ -56,7 +58,7 @@ def _read_attribute_names(dataset: str, dataset_dir: Path) -> list[str]:
         for entry in entries:
             while isinstance(entry, np.ndarray):
                 entry = entry.item()
-            names.append(str(entry))
+            names.append(str(entry).strip())
         return names
 
     raise ValueError(f"Непідтримуваний набір даних: {dataset}.")
@@ -64,8 +66,8 @@ def _read_attribute_names(dataset: str, dataset_dir: Path) -> list[str]:
 
 def fit_explainer(
     *,
-    dataset: str = DATASET_NAME,
-    model_name: str = MODEL_NAME,
+    dataset: str,
+    model_name: str,
     k: int = 20,
     epochs: int = 5,
     batch_size: int = 32,
@@ -90,16 +92,41 @@ def fit_explainer(
     if isinstance(k, bool) or not isinstance(k, int) or k < 1:
         raise ValueError("k має бути додатним цілим числом.")
 
-    classifier = Classifier(dataset, model_name)
-    config_path = classifier.train_model(
-        epochs=epochs,
-        batch_size=batch_size,
-        learning_rate=learning_rate,
-        validation_fraction=validation_fraction,
-        seed=seed,
-        num_workers=num_workers,
-        pretrained=pretrained,
-    )
+    classifier_dir = MODEL_CONFIGS_DIR / model_name / dataset
+    config_path = classifier_dir / "model_config.json"
+    checkpoint_path = classifier_dir / "best_model.pt"
+    classifier_files_exist = config_path.is_file() and checkpoint_path.is_file()
+    if config_path.is_file() != checkpoint_path.is_file():
+        raise FileNotFoundError(
+            f"Для завантаження класифікатора потрібні і {config_path.name}, "
+            f"і {checkpoint_path.name} у {classifier_dir}."
+        )
+
+    if classifier_files_exist:
+        missing_latents = [
+            classifier_dir / f"latent_{split}.npz"
+            for split in ("train", "val", "test")
+            if not (classifier_dir / f"latent_{split}.npz").is_file()
+        ]
+        if missing_latents:
+            missing_files = ", ".join(path.name for path in missing_latents)
+            raise FileNotFoundError(
+                f"Знайдено файли класифікатора, але відсутні latent-файли: "
+                f"{missing_files} у {classifier_dir}."
+            )
+        classifier = Classifier.load_configuration(config_path)
+        print("Модель завантажено")
+    else:
+        classifier = Classifier(dataset, model_name)
+        config_path = classifier.train_model(
+            epochs=epochs,
+            batch_size=batch_size,
+            learning_rate=learning_rate,
+            validation_fraction=validation_fraction,
+            seed=seed,
+            num_workers=num_workers,
+            pretrained=pretrained,
+        )
     output_dir = config_path.parent
     config = classifier.config
     class_names = np.asarray(config["classifier_classes"], dtype=str)
@@ -149,6 +176,19 @@ def fit_explainer(
                 predictions.append(logits.argmax(dim=1).cpu().numpy())
         return np.concatenate(predictions)
 
+    transition_path = output_dir / "transition.npz"
+    if transition_path.is_file():
+        mapper = SemanticMapper.load(transition_path)
+        expected_shape = (A_train.shape[1], B_train.shape[1])
+        transition_matrix = mapper.transition_matrix_
+        if transition_matrix is None or transition_matrix.shape != expected_shape:
+            found_shape = (
+                transition_matrix.shape if transition_matrix is not None else None
+            )
+            raise ValueError(
+                f"Розмір матриці переходу має бути {expected_shape}, "
+                f"отримано {found_shape}."
+            )
     mapper = SemanticMapper().fit(
         A_train,
         B_train,
@@ -158,6 +198,15 @@ def fit_explainer(
         output_dir=output_dir,
     )
     print("Матрицю переходу навчено")
+    else:
+        mapper = SemanticMapper().fit(
+            A_train,
+            B_train,
+            A_validation,
+            B_validation,
+            alpha_candidates,
+            output_dir=output_dir,
+        )
     B_hat_train = mapper.transform(A_train)
     B_hat_validation = mapper.transform(A_validation)
 
