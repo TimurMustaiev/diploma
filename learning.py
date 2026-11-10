@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import json
 import tempfile
+from datetime import datetime
 from pathlib import Path
-from typing import Any
 
 import numpy as np
-import torch
 from scipy.io import loadmat
 from sklearn.feature_selection import mutual_info_classif
 
@@ -92,33 +91,36 @@ def fit_explainer(
     if isinstance(k, bool) or not isinstance(k, int) or k < 1:
         raise ValueError("k має бути додатним цілим числом.")
 
-    classifier_dir = MODEL_CONFIGS_DIR / model_name / dataset
-    config_path = classifier_dir / "model_config.json"
-    checkpoint_path = classifier_dir / "best_model.pt"
+    base_dir = MODEL_CONFIGS_DIR / model_name / dataset
+    experiment_id = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    experiment_path = base_dir / experiment_id
+    config_path = base_dir / "model_config.json"
+    checkpoint_path = base_dir / "best_model.pt"
     classifier_files_exist = config_path.is_file() and checkpoint_path.is_file()
     if config_path.is_file() != checkpoint_path.is_file():
         raise FileNotFoundError(
             f"Для завантаження класифікатора потрібні і {config_path.name}, "
-            f"і {checkpoint_path.name} у {classifier_dir}."
+            f"і {checkpoint_path.name} у {base_dir}."
         )
 
     if classifier_files_exist:
         missing_latents = [
-            classifier_dir / f"latent_{split}.npz"
+            base_dir / f"latent_{split}.npz"
             for split in ("train", "val", "test")
-            if not (classifier_dir / f"latent_{split}.npz").is_file()
+            if not (base_dir / f"latent_{split}.npz").is_file()
         ]
         if missing_latents:
             missing_files = ", ".join(path.name for path in missing_latents)
             raise FileNotFoundError(
                 f"Знайдено файли класифікатора, але відсутні latent-файли: "
-                f"{missing_files} у {classifier_dir}."
+                f"{missing_files} у {base_dir}."
             )
         classifier = Classifier.load_configuration(config_path)
         print("Модель завантажено")
     else:
         classifier = Classifier(dataset, model_name)
-        config_path = classifier.train_model(
+        classifier.train_model(
+            output_dir=base_dir,
             epochs=epochs,
             batch_size=batch_size,
             learning_rate=learning_rate,
@@ -133,7 +135,7 @@ def fit_explainer(
     print("Модель збережено")
 
     def load_split(split: str) -> dict[str, np.ndarray]:
-        with np.load(output_dir / f"latent_{split}.npz") as archive:
+        with np.load(base_dir / f"latent_{split}.npz") as archive:
             return {
                 "features": archive["latent_vectors"],
                 "labels": archive["class_labels"],
@@ -160,8 +162,9 @@ def fit_explainer(
 
     if classifier.model is None:
         raise RuntimeError("Після навчання не ініціалізовано базовий класифікатор.")
+    
     model = classifier.model
-
+    
     def predict_classes(latents: np.ndarray) -> np.ndarray:
         predictions = []
         output_layer = model.get_submodule("fc")
@@ -176,7 +179,7 @@ def fit_explainer(
                 predictions.append(logits.argmax(dim=1).cpu().numpy())
         return np.concatenate(predictions)
 
-    transition_path = output_dir / "transition.npz"
+    transition_path = base_dir / "transition.npz"
     if transition_path.is_file():
         mapper = SemanticMapper.load(transition_path)
         expected_shape = (A_train.shape[1], B_train.shape[1])
@@ -214,7 +217,7 @@ def fit_explainer(
     rng = np.random.default_rng(seed)
     reconstructed_runs = []
     validation_runs = []
-    with tempfile.TemporaryDirectory(dir=output_dir) as temporary_dir:
+    with tempfile.TemporaryDirectory(dir=base_dir) as temporary_dir:
         for _ in range(TRANSITION_BOOTSTRAP_RUNS):
             bootstrap_indices = np.concatenate(
                 [
@@ -243,7 +246,7 @@ def fit_explainer(
         reconstructed_runs,
         k=k,
         validation_data=(B_validation, labels_validation, validation_runs),
-        output_dir=output_dir,
+        output_dir=experiment_path,
     )
     selected_indices = [
         entry.attribute_index
@@ -256,7 +259,7 @@ def fit_explainer(
 
     discretizer = Discretizer(method="quantile", n_bins=3).fit(
         B_hat_train_selected,
-        output_dir=output_dir,
+        output_dir=experiment_path,
     )
     Z_train = discretizer.Z_train_
     if Z_train is None:
@@ -271,7 +274,7 @@ def fit_explainer(
         raise RuntimeError("Індукція не повернула набір правил.")
     print("Сформовано правила")
     rules_before_compression = tuple(inducer.rules_)
-    rules_before_compression_path = output_dir / "rules_before_compression.json"
+    rules_before_compression_path = experiment_path / "rules_before_compression.json"
     rules_before_compression_path.write_text(
         json.dumps(
             {
@@ -303,7 +306,7 @@ def fit_explainer(
     compressor.compress(
         rules_before_compression,
         (Z_validation, y_model_validation),
-        output_dir=output_dir,
+        output_dir=experiment_path,
     )
     if compressor.rules_ is None:
         raise RuntimeError("Стиснення не повернуло фінальний набір правил.")
@@ -313,13 +316,8 @@ def fit_explainer(
         {"conditions": rule.conditions, "decision": rule.decision}
         for rule in compressor.rules_
     ]
-    rule_metrics = calculate_rule_metrics(
-        serialized_rules,
-        Z_validation,
-        y_model_validation,
-    )
-
-    rules_path = output_dir / "rules.json"
+    
+    rules_path = experiment_path / "rules.json"
     if not rules_path.is_file():
         raise RuntimeError("Стиснення не створило фінальний файл rules.json.")
 
@@ -347,7 +345,7 @@ def fit_explainer(
         tuple(tuple(row) for row in Z_test),
         tuple(y_model_test),
     )
-    (output_dir / "experiment_results.json").write_text(
+    (experiment_path / "experiment_results.json").write_text(
         json.dumps(
             {
                 "evaluation_split": "test",
@@ -410,32 +408,32 @@ def fit_explainer_without_selection_and_compression(
     ):
         raise ValueError("batch_size має бути додатним цілим числом.")
 
-    classifier_dir = MODEL_CONFIGS_DIR / model_name / dataset
-    config_path = classifier_dir / "model_config.json"
-    checkpoint_path = classifier_dir / "best_model.pt"
+    base_dir = MODEL_CONFIGS_DIR / model_name / dataset
+    config_path = base_dir / "model_config.json"
+    checkpoint_path = base_dir / "best_model.pt"
     classifier_files_exist = config_path.is_file() and checkpoint_path.is_file()
     if config_path.is_file() != checkpoint_path.is_file():
         raise FileNotFoundError(
             f"Для завантаження класифікатора потрібні і {config_path.name}, "
-            f"і {checkpoint_path.name} у {classifier_dir}."
+            f"і {checkpoint_path.name} у {base_dir}."
         )
 
     if classifier_files_exist:
         missing_latents = [
-            classifier_dir / f"latent_{split}.npz"
+            base_dir / f"latent_{split}.npz"
             for split in ("train", "val", "test")
-            if not (classifier_dir / f"latent_{split}.npz").is_file()
+            if not (base_dir / f"latent_{split}.npz").is_file()
         ]
         if missing_latents:
             missing_files = ", ".join(path.name for path in missing_latents)
             raise FileNotFoundError(
                 f"Знайдено файли класифікатора, але відсутні latent-файли: "
-                f"{missing_files} у {classifier_dir}."
+                f"{missing_files} у {base_dir}."
             )
         classifier = Classifier.load_configuration(config_path)
     else:
         classifier = Classifier(dataset, model_name)
-        config_path = classifier.train_model(
+        classifier.train_model(
             epochs=epochs,
             batch_size=batch_size,
             learning_rate=learning_rate,
@@ -449,7 +447,7 @@ def fit_explainer_without_selection_and_compression(
     class_names = np.asarray(classifier.config["classifier_classes"], dtype=str)
 
     def load_split(split: str) -> dict[str, np.ndarray]:
-        with np.load(output_dir / f"latent_{split}.npz") as archive:
+        with np.load(base_dir / f"latent_{split}.npz") as archive:
             return {
                 "features": archive["latent_vectors"],
                 "labels": archive["class_labels"],
@@ -494,7 +492,7 @@ def fit_explainer_without_selection_and_compression(
         return np.concatenate(predictions)
 
     alpha_candidates = np.logspace(np.log10(0.001), np.log10(1000), num=50)
-    transition_path = output_dir / "transition.npz"
+    transition_path = base_dir / "transition.npz"
     if transition_path.is_file():
         mapper = SemanticMapper.load(transition_path)
         expected_shape = (A_train.shape[1], B_train.shape[1])
@@ -578,32 +576,32 @@ def fit_explainer_with_mutual_information_without_compression(
     ):
         raise ValueError("batch_size має бути додатним цілим числом.")
 
-    classifier_dir = MODEL_CONFIGS_DIR / model_name / dataset
-    config_path = classifier_dir / "model_config.json"
-    checkpoint_path = classifier_dir / "best_model.pt"
+    base_dir = MODEL_CONFIGS_DIR / model_name / dataset
+    config_path = base_dir / "model_config.json"
+    checkpoint_path = base_dir / "best_model.pt"
     classifier_files_exist = config_path.is_file() and checkpoint_path.is_file()
     if config_path.is_file() != checkpoint_path.is_file():
         raise FileNotFoundError(
             f"Для завантаження класифікатора потрібні і {config_path.name}, "
-            f"і {checkpoint_path.name} у {classifier_dir}."
+            f"і {checkpoint_path.name} у {base_dir}."
         )
 
     if classifier_files_exist:
         missing_latents = [
-            classifier_dir / f"latent_{split}.npz"
+            base_dir / f"latent_{split}.npz"
             for split in ("train", "val", "test")
-            if not (classifier_dir / f"latent_{split}.npz").is_file()
+            if not (base_dir / f"latent_{split}.npz").is_file()
         ]
         if missing_latents:
             missing_files = ", ".join(path.name for path in missing_latents)
             raise FileNotFoundError(
                 f"Знайдено файли класифікатора, але відсутні latent-файли: "
-                f"{missing_files} у {classifier_dir}."
+                f"{missing_files} у {base_dir}."
             )
         classifier = Classifier.load_configuration(config_path)
     else:
         classifier = Classifier(dataset, model_name)
-        config_path = classifier.train_model(
+        classifier.train_model(
             epochs=epochs,
             batch_size=batch_size,
             learning_rate=learning_rate,
@@ -617,7 +615,7 @@ def fit_explainer_with_mutual_information_without_compression(
     class_names = np.asarray(classifier.config["classifier_classes"], dtype=str)
 
     def load_split(split: str) -> dict[str, np.ndarray]:
-        with np.load(output_dir / f"latent_{split}.npz") as archive:
+        with np.load(base_dir / f"latent_{split}.npz") as archive:
             return {
                 "features": archive["latent_vectors"],
                 "labels": archive["class_labels"],
@@ -696,7 +694,7 @@ def fit_explainer_with_mutual_information_without_compression(
     selected_indices = np.argsort(-mutual_information, kind="stable")[:k]
 
     alpha_candidates = np.logspace(np.log10(0.001), np.log10(1000), num=50)
-    transition_path = output_dir / "transition.npz"
+    transition_path = base_dir / "transition.npz"
     if transition_path.is_file():
         mapper = SemanticMapper.load(transition_path)
         expected_shape = (A_train.shape[1], B_train.shape[1])
@@ -708,6 +706,17 @@ def fit_explainer_with_mutual_information_without_compression(
             raise ValueError(
                 f"Розмір матриці переходу має бути {expected_shape}, "
                 f"отримано {found_shape}."
+            )
+    else:
+        mapper = SemanticMapper()
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            mapper.fit(
+                A_train,
+                B_train,
+                A_validation,
+                B_validation,
+                alpha_candidates,
+                output_dir=Path(temporary_dir),
             )
 
     B_hat_train = mapper.transform(A_train)[:, selected_indices]
@@ -771,32 +780,32 @@ def fit_explainer_with_integrated_selection_without_compression(
     ):
         raise ValueError("batch_size має бути додатним цілим числом.")
 
-    classifier_dir = MODEL_CONFIGS_DIR / model_name / dataset
-    config_path = classifier_dir / "model_config.json"
-    checkpoint_path = classifier_dir / "best_model.pt"
+    base_dir = MODEL_CONFIGS_DIR / model_name / dataset
+    config_path = base_dir / "model_config.json"
+    checkpoint_path = base_dir / "best_model.pt"
     classifier_files_exist = config_path.is_file() and checkpoint_path.is_file()
     if config_path.is_file() != checkpoint_path.is_file():
         raise FileNotFoundError(
             f"Для завантаження класифікатора потрібні і {config_path.name}, "
-            f"і {checkpoint_path.name} у {classifier_dir}."
+            f"і {checkpoint_path.name} у {base_dir}."
         )
 
     if classifier_files_exist:
         missing_latents = [
-            classifier_dir / f"latent_{split}.npz"
+            base_dir / f"latent_{split}.npz"
             for split in ("train", "val", "test")
-            if not (classifier_dir / f"latent_{split}.npz").is_file()
+            if not (base_dir / f"latent_{split}.npz").is_file()
         ]
         if missing_latents:
             missing_files = ", ".join(path.name for path in missing_latents)
             raise FileNotFoundError(
                 f"Знайдено файли класифікатора, але відсутні latent-файли: "
-                f"{missing_files} у {classifier_dir}."
+                f"{missing_files} у {base_dir}."
             )
         classifier = Classifier.load_configuration(config_path)
     else:
         classifier = Classifier(dataset, model_name)
-        config_path = classifier.train_model(
+        classifier.train_model(
             epochs=epochs,
             batch_size=batch_size,
             learning_rate=learning_rate,
@@ -810,7 +819,7 @@ def fit_explainer_with_integrated_selection_without_compression(
     class_names = np.asarray(classifier.config["classifier_classes"], dtype=str)
 
     def load_split(split: str) -> dict[str, np.ndarray]:
-        with np.load(output_dir / f"latent_{split}.npz") as archive:
+        with np.load(base_dir / f"latent_{split}.npz") as archive:
             return {
                 "features": archive["latent_vectors"],
                 "labels": archive["class_labels"],
@@ -861,7 +870,7 @@ def fit_explainer_with_integrated_selection_without_compression(
         return np.concatenate(predictions)
 
     alpha_candidates = np.logspace(np.log10(0.001), np.log10(1000), num=50)
-    transition_path = output_dir / "transition.npz"
+    transition_path = base_dir / "transition.npz"
     if transition_path.is_file():
         mapper = SemanticMapper.load(transition_path)
         expected_shape = (A_train.shape[1], B_train.shape[1])
@@ -881,14 +890,14 @@ def fit_explainer_with_integrated_selection_without_compression(
             A_validation,
             B_validation,
             alpha_candidates,
-            output_dir=output_dir,
+            output_dir=base_dir,
         )
 
     B_hat_train = mapper.transform(A_train)
     rng = np.random.default_rng(seed)
     reconstructed_runs = []
     validation_runs = []
-    with tempfile.TemporaryDirectory(dir=output_dir) as temporary_dir:
+    with tempfile.TemporaryDirectory(dir=base_dir) as temporary_dir:
         for run_index in range(TRANSITION_BOOTSTRAP_RUNS):
             bootstrap_indices = np.concatenate(
                 [
@@ -916,7 +925,7 @@ def fit_explainer_with_integrated_selection_without_compression(
         reconstructed_runs_array,
         k=k,
         validation_data=(B_validation, labels_validation, validation_runs_array),
-        output_dir=output_dir,
+        output_dir=base_dir,
     )
     selected_indices = [
         entry.attribute_index
@@ -926,11 +935,10 @@ def fit_explainer_with_integrated_selection_without_compression(
 
     B_hat_train_selected = B_hat_train[:, selected_indices]
     B_hat_test = mapper.transform(A_test)
-    reconstruction_mae = float(np.mean(np.abs(B_test - B_hat_test)))
     B_hat_test_selected = B_hat_test[:, selected_indices]
     discretizer = Discretizer(method="quantile", n_bins=3).fit(
         B_hat_train_selected,
-        output_dir=output_dir,
+        output_dir=base_dir,
     )
     Z_train = discretizer.Z_train_
     if Z_train is None:
@@ -960,6 +968,7 @@ def fit_explainer_with_integrated_selection_without_compression(
     print(f"Середня кількість умов у правилі: {average_rule_length:.4f}")
     print(f"Покриття на test: {coverage:.4f}")
     print(f"Fidelity правил до прогнозів моделі ŷ на test: {fidelity:.4f}")
+
 
 if __name__ == "__main__":
     fit_explainer(dataset="AwA2", model_name="resnet50", k=10)

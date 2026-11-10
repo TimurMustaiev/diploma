@@ -100,6 +100,7 @@ class Classifier:
 
     def train_model(
         self,
+        output_dir: Path,
         epochs: int = 10,
         batch_size: int = 32,
         learning_rate: float = 1e-4,
@@ -107,7 +108,7 @@ class Classifier:
         seed: int = 42,
         num_workers: int = 0,
         pretrained: bool = True,
-    ) -> Path:
+    ) -> None:
         """Навчити модель із ранньою зупинкою та зберегти найкращу за валідацією."""
         if epochs < 1 or batch_size < 1 or num_workers < 0:
             raise ValueError("Кількість епох і batch size мають бути додатніми.")
@@ -178,7 +179,6 @@ class Classifier:
         self.model.load_state_dict(best_state)
         self.model.eval()
 
-        output_dir = MODEL_CONFIGS_DIR / self.model_name / self.dataset
         output_dir.mkdir(parents=True, exist_ok=True)
         if self.dataset == "AwA2":
             split_strategy = "within_class_stratified_70_15_15"
@@ -225,8 +225,6 @@ class Classifier:
                 split_samples, self.transform, {}, batch_size, False, num_workers
             )
             self._save_latents(loader, output_dir / f"latent_{split_name}.npz")
-
-        return config_path
 
     def extract_features(self, image_path: Path) -> torch.Tensor:
         """Вилучити латентних ознак 1 зображення."""
