@@ -8,14 +8,13 @@ from io import BytesIO
 import json
 from pathlib import Path
 import tempfile
-from typing import Any
+from typing import Any, Hashable, Sequence
 
 import numpy as np
 import torch
 from PIL import Image, UnidentifiedImageError
 
 from scripts.classifier import Classifier
-from scripts.rule_evaluator import non_conflicting_active_rules
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -86,6 +85,18 @@ def calculate_rule_metrics(
             }
         )
     return tuple(metrics)
+
+
+def non_conflicting_active_rules(
+    decisions: Sequence[Hashable],
+    active_indices: Sequence[int],
+) -> tuple[int, ...]:
+    """Return active rules when their decisions do not conflict."""
+    if not active_indices:
+        return ()
+    if len({decisions[index] for index in active_indices}) > 1:
+        return ()
+    return tuple(active_indices)
 
 
 def choose_active_rule(
