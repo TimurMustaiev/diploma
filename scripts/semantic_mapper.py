@@ -76,21 +76,27 @@ class SemanticMapper:
         ):
             raise ValueError("B_val має відповідати розмірностям A_val і B_train.")
 
-        candidates = self._validate_alpha_candidates(alpha_candidates)
-        selected_alpha = candidates[0]
+        alpha_candidates = self._validate_alpha_candidates(alpha_candidates)
+        selected_alpha = alpha_candidates[0]
         best_error = float("inf")
         best_transition: NDArray[np.float64] | None = None
-        for candidate in candidates:
-            candidate_transition = self._fit_transition(A, B, candidate)
+        for alpha in alpha_candidates:
+            if self.regression_type == "ridge":
+                gram = A.T @ A
+                gram.flat[:: gram.shape[0] + 1] += alpha
+                candidate_transition = np.linalg.solve(gram, A.T @ B)
+            else:
+                candidate_transition = self._fit_lasso(A, B, alpha)
+
             predictions = validation_features @ candidate_transition
             attribute_errors = np.mean(
                 np.abs(validation_targets - predictions),
                 axis=0,
             )
             error = float(np.mean(attribute_errors))
-            self.validation_scores_[candidate] = error
+            self.validation_scores_[alpha] = error
             if error < best_error:
-                selected_alpha = candidate
+                selected_alpha = alpha
                 best_error = error
                 best_transition = candidate_transition
         if best_transition is None:
@@ -115,18 +121,6 @@ class SemanticMapper:
                 f"A має містити {self.n_features_in_} ознак, отримано {features.shape[1]}."
             )
         return features @ self.transition_matrix_
-
-    def _fit_transition(
-        self,
-        A: NDArray[np.float64],
-        B: NDArray[np.float64],
-        alpha: float,
-    ) -> NDArray[np.float64]:
-        if self.regression_type == "ridge":
-            gram = A.T @ A
-            gram.flat[:: gram.shape[0] + 1] += alpha
-            return np.linalg.solve(gram, A.T @ B)
-        return self._fit_lasso(A, B, alpha)
 
     def _fit_lasso(
         self,
