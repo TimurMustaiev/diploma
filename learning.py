@@ -8,7 +8,6 @@ from datetime import datetime
 from pathlib import Path
 
 import numpy as np
-from scipy.io import loadmat
 from sklearn.feature_selection import mutual_info_classif
 
 from scripts.attribute_selector import AttributeSelector
@@ -19,6 +18,7 @@ from scripts.classifier import (
     MODELS,
     Classifier,
 )
+from scripts.dataset import read_attribute_names
 from scripts.discretizer import Discretizer
 from scripts.explanation import calculate_rule_metrics
 from scripts.rule_compressor import RuleCompressor

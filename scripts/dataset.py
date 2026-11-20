@@ -415,3 +415,37 @@ def read_sun(root: Path) -> tuple[list[Sample], list[str], dict[str, Any]]:
     if missing:
         raise FileNotFoundError(f"Зображення SUN не знайдено: {missing}")
     return samples, classes, {"sun_attribute_encoding": "official_aggregated_continuous_values"}
+
+
+def read_attribute_names(dataset: str, dataset_dir: Path) -> list[str]:
+    """Read attribute names in the same order as the dataset semantic vectors."""
+    if dataset == "AwA2":
+        names = []
+        for line in (dataset_dir / "predicates.txt").read_text(
+            encoding="utf-8"
+        ).splitlines():
+            parts = line.split(maxsplit=1)
+            names.append(parts[1] if len(parts) == 2 and parts[0].isdigit() else line)
+        return names
+
+    if dataset == "CUB_200_2011":
+        names = []
+        for line in (dataset_dir / "attributes.txt").read_text(
+            encoding="utf-8"
+        ).splitlines():
+            parts = line.split(maxsplit=1)
+            if len(parts) != 2 or not parts[0].isdigit():
+                raise ValueError(f"Некоректний запис атрибута CUB: {line}")
+            names.append(parts[1])
+        return names
+
+    if dataset == "SUN_Attribute":
+        entries = loadmat(dataset_dir / "attributes.mat")["attributes"].reshape(-1)
+        names = []
+        for entry in entries:
+            while isinstance(entry, np.ndarray):
+                entry = entry.item()
+            names.append(str(entry).strip())
+        return names
+
+    raise ValueError(f"Непідтримуваний набір даних: {dataset}.")
