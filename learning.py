@@ -26,47 +26,14 @@ from scripts.rule_inducer import Rule, RuleInducer
 from scripts.semantic_mapper import SemanticMapper
 
 TRANSITION_BOOTSTRAP_RUNS = 5
-RULE_COMPRESSION_VALIDATION_MARGIN = 0.025
-
-
-def _read_attribute_names(dataset: str, dataset_dir: Path) -> list[str]:
-    """Read attribute names in the same order as the dataset semantic vectors."""
-    if dataset == "AwA2":
-        names = []
-        for line in (dataset_dir / "predicates.txt").read_text(
-            encoding="utf-8"
-        ).splitlines():
-            parts = line.split(maxsplit=1)
-            names.append(parts[1] if len(parts) == 2 and parts[0].isdigit() else line)
-        return names
-
-    if dataset == "CUB_200_2011":
-        names = []
-        for line in (dataset_dir / "attributes.txt").read_text(
-            encoding="utf-8"
-        ).splitlines():
-            parts = line.split(maxsplit=1)
-            if len(parts) != 2 or not parts[0].isdigit():
-                raise ValueError(f"Некоректний запис атрибута CUB: {line}")
-            names.append(parts[1])
-        return names
-
-    if dataset == "SUN_Attribute":
-        entries = loadmat(dataset_dir / "attributes.mat")["attributes"].reshape(-1)
-        names = []
-        for entry in entries:
-            while isinstance(entry, np.ndarray):
-                entry = entry.item()
-            names.append(str(entry).strip())
-        return names
-
-    raise ValueError(f"Непідтримуваний набір даних: {dataset}.")
 
 
 def fit_explainer(
     *,
     dataset: str,
     model_name: str,
+    f_min: float,
+    c_min: float,
     k: int = 20,
     epochs: int = 5,
     batch_size: int = 32,
@@ -82,6 +49,7 @@ def fit_explainer(
     CUB використовує офіційне розбиття зображень, а SUN — випадкове розбиття
     зі стратифікацією за класами. Списки розбиттів зберігаються в корені
     проєкту, а постійні артефакти моделі — в теці конфігурації класифікатора.
+    ``f_min`` і ``c_min`` задають користувацькі пороги стиснення правил.
     Повертається шлях до ``rules.json``.
     """
     if dataset not in DATASETS:
