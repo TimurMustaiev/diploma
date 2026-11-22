@@ -38,7 +38,7 @@ class RuleInducer:
         self.classes_: tuple[Hashable, ...] | None = None
         self.uncovered_indices_: tuple[int, ...] | None = None
 
-    def fit(self, Z_train: ArrayLike, y_model_train: ArrayLike) -> RuleInducer:
+    def induce(self, Z_train: ArrayLike, y_model_train: ArrayLike) -> RuleInducer:
         """Побудувати правила LEM2 над категоріями та прогнозами моделі."""
         self.rules_ = None
         self.classes_ = None

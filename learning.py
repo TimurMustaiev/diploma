@@ -218,7 +218,7 @@ def fit_explainer(
     print("Дискредитовано відібрані атрибути")
     y_model_train = class_names[predict_classes(A_train)]
     y_model_validation = class_names[predict_classes(A_validation)]
-    inducer = RuleInducer().fit(Z_train, y_model_train)
+    inducer = RuleInducer().induce(Z_train, y_model_train)
     if inducer.rules_ is None:
         raise RuntimeError("Індукція не повернула набір правил.")
     print("Сформовано правила")
@@ -467,7 +467,7 @@ def fit_explainer_without_selection_and_compression(
     y_model_train = class_names[predict_classes(A_train)]
     predicted_classes_test = predict_classes(A_test)
     y_model_test = class_names[predicted_classes_test]
-    inducer = RuleInducer().fit(Z_train, y_model_train)
+    inducer = RuleInducer().induce(Z_train, y_model_train)
     if inducer.rules_ is None:
         raise RuntimeError("Індукція не повернула набір правил.")
 
@@ -661,7 +661,7 @@ def fit_explainer_with_mutual_information_without_compression(
     y_model_train = class_names[predict_classes(A_train)]
     predicted_classes_test = predict_classes(A_test)
     y_model_test = class_names[predicted_classes_test]
-    inducer = RuleInducer().fit(Z_train, y_model_train)
+    inducer = RuleInducer().induce(Z_train, y_model_train)
     if inducer.rules_ is None:
         raise RuntimeError("Індукція не повернула набір правил.")
 
