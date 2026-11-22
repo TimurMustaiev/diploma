@@ -148,15 +148,7 @@ def fit_explainer(
                 f"Розмір матриці переходу має бути {expected_shape}, "
                 f"отримано {found_shape}."
             )
-    mapper = SemanticMapper().fit(
-        A_train,
-        B_train,
-        A_validation,
-        B_validation,
-        alpha_candidates,
-        output_dir=output_dir,
-    )
-    print("Матрицю переходу навчено")
+        print("Матрицю переходу завантажено")
     else:
         mapper = SemanticMapper().fit(
             A_train,
@@ -164,8 +156,9 @@ def fit_explainer(
             A_validation,
             B_validation,
             alpha_candidates,
-            output_dir=output_dir,
+            output_dir=base_dir,
         )
+        print("Матрицю переходу навчено")
     B_hat_train = mapper.transform(A_train)
     B_hat_validation = mapper.transform(A_validation)
 
@@ -256,9 +249,7 @@ def fit_explainer(
         ),
         encoding="utf-8",
     )
-    compressor = RuleCompressor(
-        validation_margin=RULE_COMPRESSION_VALIDATION_MARGIN
-    )
+    compressor = RuleCompressor(f_min=f_min, c_min=c_min)
     compressor.compress(
         rules_before_compression,
         (Z_validation, y_model_validation),
@@ -383,6 +374,7 @@ def fit_explainer_without_selection_and_compression(
                 f"{missing_names} у {base_dir}."
             )
         classifier = Classifier.load_configuration(config_path)
+        print("Модель завантажено")
     else:
         classifier = Classifier(dataset, model_name)
         classifier.train_model(
@@ -394,8 +386,8 @@ def fit_explainer_without_selection_and_compression(
             num_workers=num_workers,
             pretrained=pretrained,
         )
+        print("Модель збережено")
 
-    output_dir = config_path.parent
     class_names = np.asarray(classifier.config["classifier_classes"], dtype=str)
 
     train_data = load_split(base_dir, "train")
@@ -449,6 +441,7 @@ def fit_explainer_without_selection_and_compression(
                 f"Розмір матриці переходу має бути {expected_shape}, "
                 f"отримано {found_shape}."
             )
+        print("Матрицю переходу завантажено")
     else:
         mapper = SemanticMapper()
         with tempfile.TemporaryDirectory() as temporary_dir:
@@ -460,6 +453,7 @@ def fit_explainer_without_selection_and_compression(
                 alpha_candidates,
                 output_dir=Path(temporary_dir),
             )
+        print("Матрицю переходу навчено")
 
     B_hat_train = mapper.transform(A_train)
     B_hat_test = mapper.transform(A_test)
@@ -539,6 +533,7 @@ def fit_explainer_with_mutual_information_without_compression(
                 f"{missing_names} у {base_dir}."
             )
         classifier = Classifier.load_configuration(config_path)
+        print("Модель завантажено")
     else:
         classifier = Classifier(dataset, model_name)
         classifier.train_model(
@@ -550,8 +545,8 @@ def fit_explainer_with_mutual_information_without_compression(
             num_workers=num_workers,
             pretrained=pretrained,
         )
+        print("Модель збережено")
 
-    output_dir = config_path.parent
     class_names = np.asarray(classifier.config["classifier_classes"], dtype=str)
 
     train_data = load_split(base_dir, "train")
@@ -639,6 +634,7 @@ def fit_explainer_with_mutual_information_without_compression(
                 f"Розмір матриці переходу має бути {expected_shape}, "
                 f"отримано {found_shape}."
             )
+        print("Матрицю переходу завантажено")
     else:
         mapper = SemanticMapper()
         with tempfile.TemporaryDirectory() as temporary_dir:
@@ -650,6 +646,7 @@ def fit_explainer_with_mutual_information_without_compression(
                 alpha_candidates,
                 output_dir=Path(temporary_dir),
             )
+        print("Матрицю переходу навчено")
 
     B_hat_train = mapper.transform(A_train)[:, selected_indices]
     B_hat_test = mapper.transform(A_test)
@@ -731,6 +728,7 @@ def fit_explainer_with_integrated_selection_without_compression(
                 f"{missing_names} у {base_dir}."
             )
         classifier = Classifier.load_configuration(config_path)
+        print("Модель завантажено")
     else:
         classifier = Classifier(dataset, model_name)
         classifier.train_model(
@@ -742,8 +740,8 @@ def fit_explainer_with_integrated_selection_without_compression(
             num_workers=num_workers,
             pretrained=pretrained,
         )
+        print("Модель збережено")
 
-    output_dir = config_path.parent
     class_names = np.asarray(classifier.config["classifier_classes"], dtype=str)
 
     train_data = load_split(base_dir, "train")
@@ -803,6 +801,7 @@ def fit_explainer_with_integrated_selection_without_compression(
                 f"Розмір матриці переходу має бути {expected_shape}, "
                 f"отримано {found_shape}."
             )
+        print("Матрицю переходу завантажено")
     else:
         mapper = SemanticMapper().fit(
             A_train,
@@ -812,6 +811,7 @@ def fit_explainer_with_integrated_selection_without_compression(
             alpha_candidates,
             output_dir=base_dir,
         )
+        print("Матрицю переходу навчено")
 
     B_hat_train = mapper.transform(A_train)
     rng = np.random.default_rng(seed)
@@ -836,6 +836,7 @@ def fit_explainer_with_integrated_selection_without_compression(
             )
             reconstructed_runs.append(bootstrap_mapper.transform(A_train))
             validation_runs.append(bootstrap_mapper.transform(A_validation))
+            print(f"Навчено матрицю переходу bootstrap-вибірки #{run_index + 1}")
     reconstructed_runs_array = np.stack(reconstructed_runs)
     validation_runs_array = np.stack(validation_runs)
 
