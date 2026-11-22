@@ -88,7 +88,7 @@ class AttributeSelector:
         self.result_: AttributeSelectionResult | None = None
         self.validation_score_: float | None = None
 
-    def fit(
+    def select(
         self,
         attributes: ArrayLike,
         labels: ArrayLike,

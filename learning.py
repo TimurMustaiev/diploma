@@ -189,7 +189,7 @@ def fit_explainer(
     reconstructed_runs = np.stack(reconstructed_runs)
     validation_runs = np.stack(validation_runs)
 
-    selection = AttributeSelector(random_state=seed).fit(
+    selection = AttributeSelector(random_state=seed).select(
         B_train,
         labels_train,
         reconstructed_runs,
@@ -840,7 +840,7 @@ def fit_explainer_with_integrated_selection_without_compression(
     reconstructed_runs_array = np.stack(reconstructed_runs)
     validation_runs_array = np.stack(validation_runs)
 
-    selection = AttributeSelector(random_state=seed).fit(
+    selection = AttributeSelector(random_state=seed).select(
         B_train,
         labels_train,
         reconstructed_runs_array,
@@ -870,7 +870,7 @@ def fit_explainer_with_integrated_selection_without_compression(
     y_model_train = class_names[predict_classes(A_train)]
     predicted_classes_test = predict_classes(A_test)
     y_model_test = class_names[predicted_classes_test]
-    inducer = RuleInducer().fit(Z_train, y_model_train)
+    inducer = RuleInducer().induce(Z_train, y_model_train)
     if inducer.rules_ is None:
         raise RuntimeError("Індукція не повернула набір правил.")
 
