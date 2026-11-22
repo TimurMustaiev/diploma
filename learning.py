@@ -18,7 +18,7 @@ from scripts.classifier import (
     MODELS,
     Classifier,
 )
-from scripts.dataset import read_attribute_names
+from scripts.dataset import read_attribute_names, missing_split_files, load_split
 from scripts.discretizer import Discretizer
 from scripts.explanation import calculate_rule_metrics
 from scripts.rule_compressor import RuleCompressor
@@ -72,16 +72,12 @@ def fit_explainer(
         )
 
     if classifier_files_exist:
-        missing_latents = [
-            base_dir / f"latent_{split}.npz"
-            for split in ("train", "val", "test")
-            if not (base_dir / f"latent_{split}.npz").is_file()
-        ]
-        if missing_latents:
-            missing_files = ", ".join(path.name for path in missing_latents)
+        missing_files = missing_split_files(base_dir)
+        if missing_files:
+            missing_names = ", ".join(path.name for path in missing_files)
             raise FileNotFoundError(
-                f"Знайдено файли класифікатора, але відсутні latent-файли: "
-                f"{missing_files} у {base_dir}."
+                f"Знайдено файли класифікатора, але відсутні дані split-файлів: "
+                f"{missing_names} у {base_dir}."
             )
         classifier = Classifier.load_configuration(config_path)
         print("Модель завантажено")
@@ -102,16 +98,8 @@ def fit_explainer(
     class_names = np.asarray(config["classifier_classes"], dtype=str)
     print("Модель збережено")
 
-    def load_split(split: str) -> dict[str, np.ndarray]:
-        with np.load(base_dir / f"latent_{split}.npz") as archive:
-            return {
-                "features": archive["latent_vectors"],
-                "labels": archive["class_labels"],
-                "semantics": archive["semantic_targets"],
-            }
-
-    train_data = load_split("train")
-    validation_data = load_split("val")
+    train_data = load_split(base_dir, "train")
+    validation_data = load_split(base_dir, "val")
     A_train = train_data["features"]
     B_train = train_data["semantics"]
     labels_train = train_data["labels"]
@@ -132,7 +120,7 @@ def fit_explainer(
         raise RuntimeError("Після навчання не ініціалізовано базовий класифікатор.")
     
     model = classifier.model
-    
+
     def predict_classes(latents: np.ndarray) -> np.ndarray:
         predictions = []
         output_layer = model.get_submodule("fc")
@@ -289,7 +277,7 @@ def fit_explainer(
     if not rules_path.is_file():
         raise RuntimeError("Стиснення не створило фінальний файл rules.json.")
 
-    test_data = load_split("test")
+    test_data = load_split(base_dir, "test")
     A_test = test_data["features"]
     B_test = test_data["semantics"]
     labels_test = test_data["labels"]
@@ -387,16 +375,12 @@ def fit_explainer_without_selection_and_compression(
         )
 
     if classifier_files_exist:
-        missing_latents = [
-            base_dir / f"latent_{split}.npz"
-            for split in ("train", "val", "test")
-            if not (base_dir / f"latent_{split}.npz").is_file()
-        ]
-        if missing_latents:
-            missing_files = ", ".join(path.name for path in missing_latents)
+        missing_files = missing_split_files(base_dir)
+        if missing_files:
+            missing_names = ", ".join(path.name for path in missing_files)
             raise FileNotFoundError(
-                f"Знайдено файли класифікатора, але відсутні latent-файли: "
-                f"{missing_files} у {base_dir}."
+                f"Знайдено файли класифікатора, але відсутні дані split-файлів: "
+                f"{missing_names} у {base_dir}."
             )
         classifier = Classifier.load_configuration(config_path)
     else:
@@ -414,17 +398,9 @@ def fit_explainer_without_selection_and_compression(
     output_dir = config_path.parent
     class_names = np.asarray(classifier.config["classifier_classes"], dtype=str)
 
-    def load_split(split: str) -> dict[str, np.ndarray]:
-        with np.load(base_dir / f"latent_{split}.npz") as archive:
-            return {
-                "features": archive["latent_vectors"],
-                "labels": archive["class_labels"],
-                "semantics": archive["semantic_targets"],
-            }
-
-    train_data = load_split("train")
-    validation_data = load_split("val")
-    test_data = load_split("test")
+    train_data = load_split(base_dir, "train")
+    validation_data = load_split(base_dir, "val")
+    test_data = load_split(base_dir, "test")
     A_train = train_data["features"]
     B_train = train_data["semantics"]
     A_validation = validation_data["features"]
@@ -555,16 +531,12 @@ def fit_explainer_with_mutual_information_without_compression(
         )
 
     if classifier_files_exist:
-        missing_latents = [
-            base_dir / f"latent_{split}.npz"
-            for split in ("train", "val", "test")
-            if not (base_dir / f"latent_{split}.npz").is_file()
-        ]
-        if missing_latents:
-            missing_files = ", ".join(path.name for path in missing_latents)
+        missing_files = missing_split_files(base_dir)
+        if missing_files:
+            missing_names = ", ".join(path.name for path in missing_files)
             raise FileNotFoundError(
-                f"Знайдено файли класифікатора, але відсутні latent-файли: "
-                f"{missing_files} у {base_dir}."
+                f"Знайдено файли класифікатора, але відсутні дані split-файлів: "
+                f"{missing_names} у {base_dir}."
             )
         classifier = Classifier.load_configuration(config_path)
     else:
@@ -582,17 +554,9 @@ def fit_explainer_with_mutual_information_without_compression(
     output_dir = config_path.parent
     class_names = np.asarray(classifier.config["classifier_classes"], dtype=str)
 
-    def load_split(split: str) -> dict[str, np.ndarray]:
-        with np.load(base_dir / f"latent_{split}.npz") as archive:
-            return {
-                "features": archive["latent_vectors"],
-                "labels": archive["class_labels"],
-                "semantics": archive["semantic_targets"],
-            }
-
-    train_data = load_split("train")
-    validation_data = load_split("val")
-    test_data = load_split("test")
+    train_data = load_split(base_dir, "train")
+    validation_data = load_split(base_dir, "val")
+    test_data = load_split(base_dir, "test")
     A_train = train_data["features"]
     B_train = train_data["semantics"]
     labels_train = train_data["labels"]
@@ -759,16 +723,12 @@ def fit_explainer_with_integrated_selection_without_compression(
         )
 
     if classifier_files_exist:
-        missing_latents = [
-            base_dir / f"latent_{split}.npz"
-            for split in ("train", "val", "test")
-            if not (base_dir / f"latent_{split}.npz").is_file()
-        ]
-        if missing_latents:
-            missing_files = ", ".join(path.name for path in missing_latents)
+        missing_files = missing_split_files(base_dir)
+        if missing_files:
+            missing_names = ", ".join(path.name for path in missing_files)
             raise FileNotFoundError(
-                f"Знайдено файли класифікатора, але відсутні latent-файли: "
-                f"{missing_files} у {base_dir}."
+                f"Знайдено файли класифікатора, але відсутні дані split-файлів: "
+                f"{missing_names} у {base_dir}."
             )
         classifier = Classifier.load_configuration(config_path)
     else:
@@ -786,17 +746,9 @@ def fit_explainer_with_integrated_selection_without_compression(
     output_dir = config_path.parent
     class_names = np.asarray(classifier.config["classifier_classes"], dtype=str)
 
-    def load_split(split: str) -> dict[str, np.ndarray]:
-        with np.load(base_dir / f"latent_{split}.npz") as archive:
-            return {
-                "features": archive["latent_vectors"],
-                "labels": archive["class_labels"],
-                "semantics": archive["semantic_targets"],
-            }
-
-    train_data = load_split("train")
-    validation_data = load_split("val")
-    test_data = load_split("test")
+    train_data = load_split(base_dir, "train")
+    validation_data = load_split(base_dir, "val")
+    test_data = load_split(base_dir, "test")
     A_train = train_data["features"]
     B_train = train_data["semantics"]
     labels_train = train_data["labels"]

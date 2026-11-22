@@ -298,13 +298,19 @@ class Classifier:
                 labels.append(batch["class_id"].numpy())
                 semantics.append(batch["semantics"].numpy())
                 ids.extend(batch["sample_id"])
+        split_name = path.stem.removeprefix("latent_")
+        output_dir = path.parent
+
         np.savez_compressed(
             path,
             latent_vectors=np.concatenate(latents),
-            class_labels=np.concatenate(labels),
-            semantic_targets=np.concatenate(semantics),
-            sample_ids=np.asarray(ids),
         )
+        np.save(output_dir / f"class_labels_{split_name}.npy", np.concatenate(labels))
+        np.save(
+            output_dir / f"semantic_targets_{split_name}.npy",
+            np.concatenate(semantics),
+        )
+        np.save(output_dir / f"sample_ids_{split_name}.npy", np.asarray(ids))
 
     @staticmethod
     def _latent(model: nn.Module, images: torch.Tensor) -> torch.Tensor:

@@ -449,3 +449,28 @@ def read_attribute_names(dataset: str, dataset_dir: Path) -> list[str]:
         return names
 
     raise ValueError(f"Непідтримуваний набір даних: {dataset}.")
+
+
+def missing_split_files(base_dir: Path) -> list[Path]:
+    required_files = []
+    for split in ("train", "val", "test"):
+        required_files.extend(
+            (
+                base_dir / f"latent_{split}.npz",
+                base_dir / f"class_labels_{split}.npy",
+                base_dir / f"semantic_targets_{split}.npy",
+                base_dir / f"sample_ids_{split}.npy",
+            )
+        )
+    return [path for path in required_files if not path.is_file()]
+
+
+def load_split(base_dir: Path, split: str) -> dict[str, np.ndarray]:
+    with np.load(base_dir / f"latent_{split}.npz") as archive:
+        features = archive["latent_vectors"]
+    return {
+        "features": features,
+        "labels": np.load(base_dir / f"class_labels_{split}.npy"),
+        "semantics": np.load(base_dir / f"semantic_targets_{split}.npy"),
+        "sample_ids": np.load(base_dir / f"sample_ids_{split}.npy"),
+    }
