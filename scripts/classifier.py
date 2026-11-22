@@ -180,36 +180,19 @@ class Classifier:
         self.model.eval()
 
         output_dir.mkdir(parents=True, exist_ok=True)
-        if self.dataset == "AwA2":
-            split_strategy = "within_class_stratified_70_15_15"
-        elif self.dataset == "CUB_200_2011":
-            split_strategy = "official_image_split_with_stratified_validation"
-        else:
-            split_strategy = "random_class_stratified"
         config = {
-            "dataset": self.dataset,
-            "model": self.model_name,
             "pretrained": pretrained,
             "image_size": IMAGE_SIZE,
             "image_mean": IMAGE_MEAN,
             "image_std": IMAGE_STD,
             "latent_dimension": self.model.fc.in_features,
-            "latent_extraction_point": "after_global_average_pooling_before_fc",
             "num_classes": len(classifier_classes),
-            "classifier_classes": classifier_classes,
             "learning_rate": learning_rate,
             "epochs": epochs,
             "best_epoch": best_epoch,
             "best_validation_accuracy": best_accuracy,
-            "validation_fraction": validation_fraction,
             "seed": seed,
-            "split_sizes": {name: len(part) for name, part in splits.items()},
-            "split_strategy": split_strategy,
-            "dataset_metadata": {
-                key: value for key, value in metadata.items() if key != "train_ids"
-            },
-            "checkpoint": "best_model.pt",
-            "test_accuracy": None,
+            "checkpoint": "model_checkpoint.pt",
         }
         torch.save({"state_dict": best_state}, output_dir / config["checkpoint"])
         test_loader = self._loader(
