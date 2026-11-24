@@ -29,7 +29,7 @@
       <section class="card result-card rounded-4 mb-4" aria-labelledby="upload-title">
         <div class="card-body p-4">
           <h2 id="upload-title" class="h4 mb-3">Завантажити зображення</h2>
-          <form method="post" enctype="multipart/form-data" class="row g-3 align-items-end">
+          <form action="{{ url_for('explain') }}" method="post" enctype="multipart/form-data" class="row g-3 align-items-end">
             <div class="col-12 col-md">
               <label for="image" class="form-label">Файл зображення</label>
               <input

@@ -41,8 +41,8 @@ def main(request: Request) -> HTMLResponse:
     return render_page(request)
 
 
-@app.post("/", response_class=HTMLResponse)
-async def classify(
+@app.post("/", response_class=HTMLResponse, name="explain")
+async def explain(
     request: Request,
     image: UploadFile | None = File(default=None),
 ) -> HTMLResponse:
