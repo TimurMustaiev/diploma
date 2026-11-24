@@ -1,29 +1,38 @@
-from pathlib import Path
+import os
 
-from fastapi import FastAPI, File, Request, UploadFile
-from fastapi.responses import HTMLResponse
+from pathlib import Path
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    HTTPException,
+    Request,
+    UploadFile
+)
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
+from starlette.middleware.sessions import SessionMiddleware
 
 from scripts.explanation import InvalidImageError, get_explanation
 
 
 app = FastAPI()
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=os.environ["SECRET_KEY"],
+)
 templates = Jinja2Templates(directory=str(Path(__file__).resolve().parent / "templates"))
 MAX_UPLOAD_SIZE = 10 * 1024 * 1024
 
 
-def render_page(
-    request: Request,
-    *,
-    result: dict | None = None,
-    error: str | None = None,
-    status_code: int = 200,
-) -> HTMLResponse:
+@app.get("/", response_class=HTMLResponse, name="main")
+async def main(request: Request, db: AsyncSession = Depends(get_db)) -> HTMLResponse:
+    error = request.session.pop("error", None)
+
     return templates.TemplateResponse(
         request=request,
         name="index.html",
-        context={"result": result, "error": error},
-        status_code=status_code,
+        context={"error": error}
     )
 
 
@@ -38,25 +47,25 @@ async def classify(
     image: UploadFile | None = File(default=None),
 ) -> HTMLResponse:
     if image is None:
-        return render_page(
-            request,
-            error="Оберіть зображення для аналізу.",
-            status_code=400,
-        )
+        request.session["error"] = "Оберіть зображення для аналізу."
+        return RedirectResponse(request.url_for("main"), status_code=400)
 
     image_data = await image.read(MAX_UPLOAD_SIZE + 1)
     await image.close()
     if not image_data:
-        return render_page(request, error="Файл порожній.", status_code=400)
+        request.session["error"] = "Файл порожній."
+        return RedirectResponse(request.url_for("main"), status_code=400)
     if len(image_data) > MAX_UPLOAD_SIZE:
-        return render_page(
-            request,
-            error="Розмір зображення не має перевищувати 10 МБ.",
-            status_code=413,
-        )
+        request.session["error"] = "Розмір зображення не має перевищувати 10 МБ."
+        return RedirectResponse(request.url_for("main"), status_code=413)
 
     try:
         result = get_explanation(image_data)
     except InvalidImageError as error:
-        return render_page(request, error=str(error), status_code=400)
-    return render_page(request, result=result)
+        request.session["error"] = "Неможливо обробити зображення."
+        return RedirectResponse(request.url_for("main"), status_code=400)
+    return templates.TemplateResponse(
+        request=request,
+        name="index.html",
+        context={"result": result, "error": error},
+    )
