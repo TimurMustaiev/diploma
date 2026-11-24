@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+
+{% block title %}Дослідницький режим{% endblock %}
+
+{% block content %}
+      <header class="hero rounded-4 p-4 p-md-5 mb-4 text-white">
+        <h1 class="display-6 fw-bold">Дослідницький режим</h1>
+      </header>
+
+      <section class="card result-card rounded-4" aria-labelledby="research-title">
+        <div class="card-body p-4">
+          <h2 id="research-title" class="h4 mb-3">Параметри дослідження</h2>
+          <form class="row g-3">
+            <div class="col-12 col-md-4">
+              <label for="dataset" class="form-label">Набір даних</label>
+              <select id="dataset" name="dataset" class="form-select" required>
+                <option value="" selected disabled>Оберіть датасет</option>
+                {% for dataset in datasets %}
+                  <option value="{{dataset.id}}">{{ dataset.name }}</option>
+                {% endfor %}
+              </select>
+            </div>
+            <div class="col-12 col-md-4">
+              <label for="model" class="form-label">Модель</label>
+              <select id="model" name="model" class="form-select" required>
+                <option value="" selected disabled>Оберіть модель</option>
+                {% for classifier_model in classifier_models %}
+                  <option value="{{classifier_model.id}}">{{ classifier_model.name }}</option>
+                {% endfor %}
+              </select>
+            </div>
+            <div class="col-12 col-md-4">
+              <label for="experiment" class="form-label">Експеримент</label>
+              <select id="experiment" name="experiment" class="form-select" required>
+                <option value="" selected disabled>Оберіть експеримент</option>
+                {% for experiment in experiments %}
+                  <option value="{{experiment.id}}">{{ experiment.id }}</option>
+                {% endfor %}
+              </select>
+            </div>
+          </form>
+        </div>
+      </section>
+{% endblock %}
