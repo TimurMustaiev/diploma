@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import torch
 import asyncio
 import numpy as np
 import json
@@ -56,7 +57,7 @@ async def fit_explainer(
     ``f_min`` і ``c_min`` задають користувацькі пороги стиснення правил.
     Повертається шлях до ``rules.json``.
     """
-
+    print(torch.device("cuda" if torch.cuda.is_available() else "cpu"))
     try:
         async with db_session() as db:
             dataset = await db.scalar(
