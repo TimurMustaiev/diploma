@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import numpy as np
 import json
 import tempfile
 from datetime import datetime
 from pathlib import Path
-
-import numpy as np
 from sklearn.feature_selection import mutual_info_classif
+from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 
+from database.connection import db_session
+from database.models import Experiment, ClassificatorModel, Dataset
 from scripts.attribute_selector import AttributeSelector
 from scripts.classifier import (
     DATASETS,
@@ -28,9 +32,9 @@ from scripts.semantic_mapper import SemanticMapper
 TRANSITION_BOOTSTRAP_RUNS = 5
 
 
-def fit_explainer(
+async def fit_explainer(
     *,
-    dataset: str,
+    dataset_name: str,
     model_name: str,
     f_min: float,
     c_min: float,
@@ -42,7 +46,7 @@ def fit_explainer(
     seed: int = 42,
     num_workers: int = 0,
     pretrained: bool = True,
-) -> Path:
+) -> None:
     """Навчити класифікатор і повний пайплайн правил для вибраного набору.
 
     AwA2 розбиває зображення всіх 50 класів на train, validation і test.
@@ -52,15 +56,40 @@ def fit_explainer(
     ``f_min`` і ``c_min`` задають користувацькі пороги стиснення правил.
     Повертається шлях до ``rules.json``.
     """
-    if dataset not in DATASETS:
+
+    try:
+        async with db_session() as db:
+            dataset = await db.scalar(
+                select(Dataset).where(Dataset.name == dataset_name)
+            )
+            if not dataset:
+                dataset = Dataset(name=dataset_name)
+                db.add(dataset)
+            classificator_model = await db.scalar(
+                select(ClassificatorModel).where(ClassificatorModel.name == model_name)
+            )
+            if not classificator_model:
+                classificator_model = ClassificatorModel(name=model_name)
+                db.add(classificator_model)
+            await db.commit()
+            await db.refresh(dataset)
+            await db.refresh(classificator_model)
+    except OperationalError as exc:
+        raise RuntimeError(
+            "Помилка підключення до бази даних"
+        ) from exc
+    
+    started_at = datetime.now()
+
+    if dataset_name not in DATASETS:
         raise ValueError(f"dataset має бути одним із: {', '.join(DATASETS)}.")
     if model_name not in MODELS:
         raise ValueError(f"model_name має бути одним із: {', '.join(MODELS)}.")
     if isinstance(k, bool) or not isinstance(k, int) or k < 1:
         raise ValueError("k має бути додатним цілим числом.")
 
-    base_dir = MODEL_CONFIGS_DIR / model_name / dataset
-    experiment_id = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    base_dir = MODEL_CONFIGS_DIR / model_name / dataset_name
+    experiment_id = started_at.strftime("%Y-%m-%d_%H-%M-%S")
     experiment_path = base_dir / experiment_id
     config_path = base_dir / "model_config.json"
     checkpoint_path = base_dir / "best_model.pt"
@@ -82,7 +111,7 @@ def fit_explainer(
         classifier = Classifier.load_configuration(config_path)
         print("Модель завантажено")
     else:
-        classifier = Classifier(dataset, model_name)
+        classifier = Classifier(dataset_name, model_name)
         classifier.train_model(
             output_dir=base_dir,
             epochs=epochs,
@@ -93,10 +122,9 @@ def fit_explainer(
             num_workers=num_workers,
             pretrained=pretrained,
         )
-    output_dir = config_path.parent
+        print("Модель збережено")
     config = classifier.config
     class_names = np.asarray(config["classifier_classes"], dtype=str)
-    print("Модель збережено")
 
     train_data = load_split(base_dir, "train")
     validation_data = load_split(base_dir, "val")
@@ -113,7 +141,7 @@ def fit_explainer(
     )
     if B_train.shape[1] < k:
         raise ValueError(
-            f"k={k} перевищує кількість атрибутів {dataset} ({B_train.shape[1]})."
+            f"k={k} перевищує кількість атрибутів {dataset_name} ({B_train.shape[1]})."
         )
 
     if classifier.model is None:
@@ -292,43 +320,63 @@ def fit_explainer(
         tuple(tuple(row) for row in Z_test),
         tuple(y_model_test),
     )
+    final_metrics = {
+        "classifier_accuracy": float(
+            np.mean(predicted_classes_test == labels_test)
+        ),
+        "transition_reconstruction_mae": float(
+            np.mean(np.abs(B_test - B_hat_test))
+        ),
+        "rule_count": len(serialized_rules),
+        "average_rule_length": (
+            float(
+                np.mean(
+                    [
+                        len(rule["conditions"])
+                        for rule in serialized_rules
+                    ]
+                )
+            )
+            if serialized_rules
+            else 0.0
+        ),
+        "test_coverage": test_coverage,
+        "test_fidelity": test_fidelity,
+        "val_coverage": compressor.coverage_,
+        "val_fidelity": compressor.fidelity_,
+        "K": k
+    }
     (experiment_path / "experiment_results.json").write_text(
         json.dumps(
-            {
-                "evaluation_split": "test",
-                "classifier_accuracy": float(
-                    np.mean(predicted_classes_test == labels_test)
-                ),
-                "transition_reconstruction_mae": float(
-                    np.mean(np.abs(B_test - B_hat_test))
-                ),
-                "rule_count": len(serialized_rules),
-                "average_rule_length": (
-                    float(
-                        np.mean(
-                            [
-                                len(rule["conditions"])
-                                for rule in serialized_rules
-                            ]
-                        )
-                    )
-                    if serialized_rules
-                    else 0.0
-                ),
-                "test_coverage": test_coverage,
-                "test_fidelity": test_fidelity,
-                "val_coverage": compressor.coverage_,
-                "val_fidelity": compressor.fidelity_,
-                "K": k
-            },
+            final_metrics,
             indent=2,
         ),
         encoding="utf-8",
     )
-    rules_path = output_dir / "rules.json"
-    if not rules_path.is_file():
-        raise RuntimeError("Стиснення не створило фінальний файл rules.json.")
-    return rules_path
+
+    finished_at = datetime.now()
+    parameters = {
+        "epochs": epochs,
+        "learning_rate": learning_rate,
+        "seed": seed,
+        "batch_size": batch_size
+    }
+    try:
+        async with db_session() as db:
+            db.add(
+                Experiment(
+                    dataset=dataset_name,
+                    classificator_model=classificator_model,
+                    parameters=parameters,
+                    final_metrics=final_metrics,
+                    artifact_path=experiment_path,
+                    started_at=started_at,
+                    finished_at=finished_at
+                )
+            )
+            await db.commit()
+    except OperationalError:
+        print("Не вдалося зберегти запис про експеримент у базу даних")
 
 
 def fit_explainer_without_selection_and_compression(
@@ -892,4 +940,12 @@ def fit_explainer_with_integrated_selection_without_compression(
 
 
 if __name__ == "__main__":
-    fit_explainer(dataset="AwA2", model_name="resnet50", k=10)
+    asyncio.run(
+        fit_explainer(
+            dataset_name="AwA2",
+            model_name="resnet18",
+            f_min=0.8,
+            c_min=0.8,
+            k=5,
+        )
+    )
