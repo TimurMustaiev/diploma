@@ -1,5 +1,3 @@
-"""Повне навчання базового класифікатора та пояснювальної моделі AwA2."""
-
 from __future__ import annotations
 
 import torch
@@ -118,7 +116,7 @@ async def fit_explainer(
     experiment_id = started_at.strftime("%Y-%m-%d_%H-%M-%S")
     experiment_path = base_dir / experiment_id
     config_path = base_dir / "model_config.json"
-    checkpoint_path = base_dir / "best_model.pt"
+    checkpoint_path = base_dir / "model_checkpoint.pt"
     classifier_files_exist = config_path.is_file() and checkpoint_path.is_file()
     if config_path.is_file() != checkpoint_path.is_file():
         raise FileNotFoundError(
@@ -425,7 +423,7 @@ def fit_explainer_without_selection_and_compression(
 
     base_dir = MODEL_CONFIGS_DIR / model_name / dataset
     config_path = base_dir / "model_config.json"
-    checkpoint_path = base_dir / "best_model.pt"
+    checkpoint_path = base_dir / "model_checkpoint.pt"
     classifier_files_exist = config_path.is_file() and checkpoint_path.is_file()
     if config_path.is_file() != checkpoint_path.is_file():
         raise FileNotFoundError(
@@ -578,7 +576,7 @@ def fit_explainer_with_mutual_information_without_compression(
 
     base_dir = MODEL_CONFIGS_DIR / model_name / dataset
     config_path = base_dir / "model_config.json"
-    checkpoint_path = base_dir / "best_model.pt"
+    checkpoint_path = base_dir / "model_checkpoint.pt"
     classifier_files_exist = config_path.is_file() and checkpoint_path.is_file()
     if config_path.is_file() != checkpoint_path.is_file():
         raise FileNotFoundError(
@@ -767,7 +765,7 @@ def fit_explainer_with_integrated_selection_without_compression(
 
     base_dir = MODEL_CONFIGS_DIR / model_name / dataset
     config_path = base_dir / "model_config.json"
-    checkpoint_path = base_dir / "best_model.pt"
+    checkpoint_path = base_dir / "model_checkpoint.pt"
     classifier_files_exist = config_path.is_file() and checkpoint_path.is_file()
     if config_path.is_file() != checkpoint_path.is_file():
         raise FileNotFoundError(
