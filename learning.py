@@ -383,7 +383,7 @@ async def fit_explainer(
         async with db_session() as db:
             db.add(
                 Experiment(
-                    dataset=dataset_name,
+                    dataset=dataset,
                     classificator_model=classificator_model,
                     parameters=parameters,
                     final_metrics=final_metrics,
