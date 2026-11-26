@@ -181,16 +181,20 @@ class Classifier:
 
         output_dir.mkdir(parents=True, exist_ok=True)
         config = {
+            "dataset": self.dataset,
+            "model": self.model_name,
             "pretrained": pretrained,
             "image_size": IMAGE_SIZE,
             "image_mean": IMAGE_MEAN,
             "image_std": IMAGE_STD,
             "latent_dimension": self.model.fc.in_features,
             "num_classes": len(classifier_classes),
+            "classifier_classes": classifier_classes,
             "learning_rate": learning_rate,
             "epochs": epochs,
             "best_epoch": best_epoch,
             "best_validation_accuracy": best_accuracy,
+            "validation_fraction": validation_fraction,
             "seed": seed,
             "checkpoint": "model_checkpoint.pt",
         }
@@ -206,6 +210,59 @@ class Classifier:
         for split_name, split_samples in splits.items():
             loader = self._loader(
                 split_samples, self.transform, {}, batch_size, False, num_workers
+            )
+            self._save_latents(loader, output_dir / f"latent_{split_name}.npz")
+
+    def save_latents(
+        self,
+        output_dir: Path,
+        split_names: set[str],
+        batch_size: int = 32,
+        num_workers: int = 0,
+    ) -> None:
+        """Зберегти латентні дані вибраних частин завантаженою моделлю."""
+        if self.model is None:
+            raise RuntimeError("Спочатку навчіть модель або завантажте її конфігурацію.")
+        if (
+            isinstance(batch_size, bool)
+            or not isinstance(batch_size, int)
+            or batch_size < 1
+            or isinstance(num_workers, bool)
+            or not isinstance(num_workers, int)
+            or num_workers < 0
+        ):
+            raise ValueError(
+                "batch_size має бути додатнім цілим числом, "
+                "а num_workers — невід'ємним."
+            )
+        if not split_names.issubset({"train", "val", "test"}):
+            raise ValueError("Набір split має містити лише train, val або test.")
+
+        output_dir.mkdir(parents=True, exist_ok=True)
+        readers = {"AwA2": read_awa2, "CUB_200_2011": read_cub, "SUN_Attribute": read_sun}
+        samples, classes, metadata = readers[self.dataset](DATASETS_DIR / self.dataset)
+        splits, classifier_classes = make_splits(
+            self.dataset,
+            samples,
+            classes,
+            metadata,
+            self.config.get("validation_fraction", 0.15),
+            self.config.get("seed", 42),
+            split_file=DATASETS_DIR / "splits" / f"{self.dataset}.json",
+        )
+        if classifier_classes != self.config["classifier_classes"]:
+            raise ValueError("Класи датасету не збігаються з конфігурацією класифікатора.")
+
+        for split_name in split_names:
+            if split_name not in splits:
+                raise ValueError(f"Непідтримуваний split: {split_name}.")
+            loader = self._loader(
+                splits[split_name],
+                self.transform,
+                {},
+                batch_size,
+                False,
+                num_workers,
             )
             self._save_latents(loader, output_dir / f"latent_{split_name}.npz")
 

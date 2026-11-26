@@ -33,6 +33,31 @@ from scripts.semantic_mapper import SemanticMapper
 TRANSITION_BOOTSTRAP_RUNS = 5
 
 
+def _create_missing_split_files(
+    classifier: Classifier,
+    output_dir: Path,
+    batch_size: int,
+    num_workers: int,
+) -> None:
+    missing_files = missing_split_files(output_dir)
+    if not missing_files:
+        return
+
+    split_names = {path.stem.rsplit("_", 1)[-1] for path in missing_files}
+    classifier.save_latents(
+        output_dir,
+        split_names,
+        batch_size=batch_size,
+        num_workers=num_workers,
+    )
+    remaining_files = missing_split_files(output_dir)
+    if remaining_files:
+        missing_names = ", ".join(path.name for path in remaining_files)
+        raise FileNotFoundError(
+            f"Не вдалося створити split-файли: {missing_names} у {output_dir}."
+        )
+
+
 async def fit_explainer(
     *,
     dataset_name: str,
@@ -102,14 +127,8 @@ async def fit_explainer(
         )
 
     if classifier_files_exist:
-        missing_files = missing_split_files(base_dir)
-        if missing_files:
-            missing_names = ", ".join(path.name for path in missing_files)
-            raise FileNotFoundError(
-                f"Знайдено файли класифікатора, але відсутні дані split-файлів: "
-                f"{missing_names} у {base_dir}."
-            )
         classifier = Classifier.load_configuration(config_path)
+        _create_missing_split_files(classifier, base_dir, batch_size, num_workers)
         print("Модель завантажено")
     else:
         classifier = Classifier(dataset_name, model_name)
@@ -415,14 +434,8 @@ def fit_explainer_without_selection_and_compression(
         )
 
     if classifier_files_exist:
-        missing_files = missing_split_files(base_dir)
-        if missing_files:
-            missing_names = ", ".join(path.name for path in missing_files)
-            raise FileNotFoundError(
-                f"Знайдено файли класифікатора, але відсутні дані split-файлів: "
-                f"{missing_names} у {base_dir}."
-            )
         classifier = Classifier.load_configuration(config_path)
+        _create_missing_split_files(classifier, base_dir, batch_size, num_workers)
         print("Модель завантажено")
     else:
         classifier = Classifier(dataset, model_name)
@@ -574,14 +587,8 @@ def fit_explainer_with_mutual_information_without_compression(
         )
 
     if classifier_files_exist:
-        missing_files = missing_split_files(base_dir)
-        if missing_files:
-            missing_names = ", ".join(path.name for path in missing_files)
-            raise FileNotFoundError(
-                f"Знайдено файли класифікатора, але відсутні дані split-файлів: "
-                f"{missing_names} у {base_dir}."
-            )
         classifier = Classifier.load_configuration(config_path)
+        _create_missing_split_files(classifier, base_dir, batch_size, num_workers)
         print("Модель завантажено")
     else:
         classifier = Classifier(dataset, model_name)
@@ -769,14 +776,8 @@ def fit_explainer_with_integrated_selection_without_compression(
         )
 
     if classifier_files_exist:
-        missing_files = missing_split_files(base_dir)
-        if missing_files:
-            missing_names = ", ".join(path.name for path in missing_files)
-            raise FileNotFoundError(
-                f"Знайдено файли класифікатора, але відсутні дані split-файлів: "
-                f"{missing_names} у {base_dir}."
-            )
         classifier = Classifier.load_configuration(config_path)
+        _create_missing_split_files(classifier, base_dir, batch_size, num_workers)
         print("Модель завантажено")
     else:
         classifier = Classifier(dataset, model_name)
