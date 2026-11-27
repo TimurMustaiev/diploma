@@ -19,8 +19,8 @@ class Base(DeclarativeBase):
     pass
 
 
-class ClassificatorModel(Base):
-    __tablename__ = "classificator_models"
+class ClassifierModel(Base):
+    __tablename__ = "classifier_models"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
@@ -41,8 +41,8 @@ class Experiment(Base):
         ForeignKey("datasets.id"),
         nullable=False,
     )
-    classificator_model_id: Mapped[str] = mapped_column(
-        ForeignKey("classificator_models.id"),
+    classifier_model_id: Mapped[str] = mapped_column(
+        ForeignKey("classifier_models.id"),
         nullable=False,
     )
     parameters: Mapped[dict[str, object]] = mapped_column(JSON, nullable=False)
@@ -56,4 +56,4 @@ class Experiment(Base):
     finished_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
     dataset: Mapped["Dataset"] = relationship()
-    classificator_model: Mapped["ClassificatorModel"] = relationship()
+    classifier_model: Mapped["ClassifierModel"] = relationship()

@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 
 from database.connection import db_session
-from database.models import Experiment, ClassificatorModel, Dataset
+from database.models import Experiment, ClassifierModel, Dataset
 from scripts.attribute_selector import AttributeSelector
 from scripts.classifier import (
     DATASETS,
@@ -89,15 +89,15 @@ async def fit_explainer(
             if not dataset:
                 dataset = Dataset(name=dataset_name)
                 db.add(dataset)
-            classificator_model = await db.scalar(
-                select(ClassificatorModel).where(ClassificatorModel.name == model_name)
+            db_classifier_model = await db.scalar(
+                select(ClassifierModel).where(ClassifierModel.name == model_name)
             )
-            if not classificator_model:
-                classificator_model = ClassificatorModel(name=model_name)
-                db.add(classificator_model)
+            if not db_classifier_model:
+                db_classifier_model = ClassifierModel(name=model_name)
+                db.add(db_classifier_model)
             await db.commit()
             await db.refresh(dataset)
-            await db.refresh(classificator_model)
+            await db.refresh(db_classifier_model)
     except OperationalError as exc:
         raise RuntimeError(
             "Помилка підключення до бази даних"
@@ -384,7 +384,7 @@ async def fit_explainer(
             db.add(
                 Experiment(
                     dataset=dataset,
-                    classificator_model=classificator_model,
+                    classifier_model=db_classifier_model,
                     parameters=parameters,
                     final_metrics=final_metrics,
                     artifact_path=experiment_path,
