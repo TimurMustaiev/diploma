@@ -48,6 +48,8 @@ class Experiment(Base):
     parameters: Mapped[dict[str, object]] = mapped_column(JSON, nullable=False)
     final_metrics: Mapped[dict[str, object]] = mapped_column(JSON)
     artifact_path: Mapped[str] = mapped_column(Text)
+    selected_attributes: Mapped[dict[str, object]] = mapped_column(JSON, nullable=False)
+    rules: Mapped[dict[str, object]] = mapped_column(JSON, nullable=False)
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
