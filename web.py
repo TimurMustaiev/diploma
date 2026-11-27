@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from scripts.explanation import InvalidImageError, get_explanation
 from database.connection import get_db
-from database.models import Experiment, ClassificatorModel, Dataset
+from database.models import Experiment, ClassifierModel, Dataset
 
 
 app = FastAPI()
@@ -36,29 +36,6 @@ async def main(request: Request, db: AsyncSession = Depends(get_db)) -> HTMLResp
         request=request,
         name="index.html",
         context={"error": error}
-    )
-
-
-@app.get("/research", response_class=HTMLResponse, name="research")
-async def research(request: Request, db: AsyncSession = Depends(get_db)) -> HTMLResponse:
-    experiments = await db.scalars(
-        select(Experiment)
-    )
-    classifier_models = await db.scalars(
-        select(ClassificatorModel)
-    )
-    datasets = await db.scalars(
-        select(Dataset)
-    )
-
-    return templates.TemplateResponse(
-        request=request,
-        name="research.html",
-        context={
-            "experiments": experiments,
-            "classifier_models": classifier_models,
-            "datasets": datasets
-        }
     )
 
 
@@ -89,4 +66,27 @@ async def explain(
         request=request,
         name="index.html",
         context={"result": result, "error": error},
+    )
+
+
+@app.get("/research", response_class=HTMLResponse, name="research")
+async def research(request: Request, db: AsyncSession = Depends(get_db)) -> HTMLResponse:
+    experiments = await db.scalars(
+        select(Experiment)
+    )
+    classifier_models = await db.scalars(
+        select(ClassifierModel)
+    )
+    datasets = await db.scalars(
+        select(Dataset)
+    )
+
+    return templates.TemplateResponse(
+        request=request,
+        name="research.html",
+        context={
+            "experiments": experiments,
+            "classifier_models": classifier_models,
+            "datasets": datasets
+        }
     )
