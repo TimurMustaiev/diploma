@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from itertools import product
 from pathlib import Path
 from typing import NamedTuple
@@ -38,6 +39,43 @@ class AttributeSelectionResult(NamedTuple):
     components: dict[str, NDArray[np.float64]]
     S_K: frozenset[int]
     selection_log: tuple[SelectionLogEntry, ...]
+
+
+def selection_to_payload(
+    result: AttributeSelectionResult,
+    attribute_names: Sequence[str] | None = None,
+) -> dict[str, object]:
+    """Серіалізує результат відбору у формат ``selection.json``."""
+    return {
+        "rating": [
+            {
+                "attribute_index": entry.attribute_index,
+                "score": entry.score,
+                **(
+                    {"name": attribute_names[entry.attribute_index]}
+                    if attribute_names is not None
+                    else {}
+                ),
+            }
+            for entry in result.rating
+        ],
+        "components": {
+            name: values.tolist()
+            for name, values in result.components.items()
+        },
+        "S_K": sorted(result.S_K),
+        "selection_log": [
+            {
+                **entry._asdict(),
+                **(
+                    {"name": attribute_names[entry.attribute_index]}
+                    if attribute_names is not None
+                    else {}
+                ),
+            }
+            for entry in result.selection_log
+        ],
+    }
 
 
 class AttributeSelector:
@@ -97,6 +135,7 @@ class AttributeSelector:
         k: int,
         validation_data: tuple[ArrayLike, ArrayLike, ArrayLike] | None = None,
         output_dir: str | Path | None = None,
+        attribute_names: Sequence[str] | None = None,
     ) -> AttributeSelectionResult:
         """Повертає повний рейтинг, оцінки, S_K і журнал послідовного відбору.
 
@@ -108,6 +147,9 @@ class AttributeSelector:
         (validation_attributes, validation_labels, validation_reconstructed_runs).
         Якщо її передано, ваги вибираються на сітці з кроком 0,1; інакше
         використовуються ваги, задані під час створення селектора.
+        ``attribute_names`` — назви атрибутів у тому ж порядку, що й стовпці
+        ``attributes``; за наявності вони записуються в кожен запис рейтингу
+        та журналу ``selection.json``.
 
         Рейтинг будується повним жадібним проходом; ``S_K`` містить його перші
         ``k`` атрибутів. Якщо передано ``output_dir``, повний результат
@@ -124,6 +166,17 @@ class AttributeSelector:
             raise ValueError("attributes має містити щонайменше два зразки.")
         if values.shape[1] == 0:
             raise ValueError("attributes має містити щонайменше один атрибут.")
+        if attribute_names is not None and (
+            isinstance(attribute_names, (str, bytes))
+            or len(attribute_names) != values.shape[1]
+            or any(
+                not isinstance(name, str) or not name.strip()
+                for name in attribute_names
+            )
+        ):
+            raise ValueError(
+                "attribute_names має містити непорожню назву для кожного атрибута."
+            )
         if targets.ndim != 1 or targets.shape[0] != values.shape[0]:
             raise ValueError("labels має бути вектором з одним значенням на кожен зразок.")
         if targets.dtype.kind in "iufc" and not np.isfinite(targets).all():
@@ -215,22 +268,8 @@ class AttributeSelector:
         if output_dir is not None:
             destination = Path(output_dir)
             destination.mkdir(parents=True, exist_ok=True)
-            payload = {
-                "rating": [
-                    {"attribute_index": entry.attribute_index, "score": entry.score}
-                    for entry in result.rating
-                ],
-                "components": {
-                    name: values.tolist()
-                    for name, values in result.components.items()
-                },
-                "S_K": sorted(result.S_K),
-                "selection_log": [
-                    entry._asdict() for entry in result.selection_log
-                ],
-            }
             (destination / "selection.json").write_text(
-                json.dumps(payload, indent=2),
+                json.dumps(selection_to_payload(result, attribute_names), indent=2),
                 encoding="utf-8",
             )
         self.alpha, self.beta, self.gamma, self.delta = weights

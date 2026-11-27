@@ -13,7 +13,7 @@ from sqlalchemy.exc import OperationalError
 
 from database.connection import db_session
 from database.models import Experiment, ClassifierModel, Dataset
-from scripts.attribute_selector import AttributeSelector
+from scripts.attribute_selector import AttributeSelector, selection_to_payload
 from scripts.classifier import (
     DATASETS,
     DATASETS_DIR,
@@ -235,6 +235,11 @@ async def fit_explainer(
     reconstructed_runs = np.stack(reconstructed_runs)
     validation_runs = np.stack(validation_runs)
 
+    attribute_names = read_attribute_names(dataset_name, DATASETS_DIR / dataset_name)
+    if len(attribute_names) != B_train.shape[1]:
+        raise ValueError(
+            f"Кількість назв атрибутів {dataset_name} не відповідає семантичним векторам."
+        )
     selection = AttributeSelector(random_state=seed).select(
         B_train,
         labels_train,
@@ -242,6 +247,7 @@ async def fit_explainer(
         k=k,
         validation_data=(B_validation, labels_validation, validation_runs),
         output_dir=experiment_path,
+        attribute_names=attribute_names,
     )
     selected_indices = [
         entry.attribute_index
@@ -313,6 +319,8 @@ async def fit_explainer(
     rules_path = experiment_path / "rules.json"
     if not rules_path.is_file():
         raise RuntimeError("Стиснення не створило фінальний файл rules.json.")
+    with rules_path.open(encoding="utf-8") as file:
+        rules_payload = json.load(file)
 
     test_data = load_split(base_dir, "test")
     A_test = test_data["features"]
@@ -345,6 +353,7 @@ async def fit_explainer(
         "transition_reconstruction_mae": float(
             np.mean(np.abs(B_test - B_hat_test))
         ),
+        "rule_before_compression_count": len(rules_before_compression),
         "rule_count": len(serialized_rules),
         "average_rule_length": (
             float(
@@ -362,7 +371,6 @@ async def fit_explainer(
         "test_fidelity": test_fidelity,
         "val_coverage": compressor.coverage_,
         "val_fidelity": compressor.fidelity_,
-        "K": k
     }
     (experiment_path / "experiment_results.json").write_text(
         json.dumps(
@@ -377,7 +385,10 @@ async def fit_explainer(
         "epochs": epochs,
         "learning_rate": learning_rate,
         "seed": seed,
-        "batch_size": batch_size
+        "batch_size": batch_size,
+        "f_min": f_min,
+        "c_min": c_min,
+        "K": k
     }
     try:
         async with db_session() as db:
@@ -387,7 +398,12 @@ async def fit_explainer(
                     classifier_model=db_classifier_model,
                     parameters=parameters,
                     final_metrics=final_metrics,
-                    artifact_path=experiment_path,
+                    artifact_path=str(experiment_path),
+                    selected_attributes=selection_to_payload(
+                        selection,
+                        attribute_names,
+                    ),
+                    rules=rules_payload,
                     started_at=started_at,
                     finished_at=finished_at
                 )

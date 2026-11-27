@@ -37,11 +37,11 @@ class Experiment(Base):
     __tablename__ = "experiments"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    dataset_id: Mapped[str] = mapped_column(
+    dataset_id: Mapped[int] = mapped_column(
         ForeignKey("datasets.id"),
         nullable=False,
     )
-    classifier_model_id: Mapped[str] = mapped_column(
+    classifier_model_id: Mapped[int] = mapped_column(
         ForeignKey("classifier_models.id"),
         nullable=False,
     )
