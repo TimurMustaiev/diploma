@@ -9,8 +9,9 @@
       rel="stylesheet"
     >
     <style>
+      :root { --brand-blue: #176b87; }
       body { background: #f4f7fb; }
-      .hero { background: linear-gradient(135deg, #102a43, #176b87); }
+      .hero { background: linear-gradient(135deg, #102a43, var(--brand-blue)); }
       .result-card { border: 0; box-shadow: 0 0.75rem 2rem #102a4312; }
       .mode-switch {
         width: fit-content;
@@ -21,8 +22,19 @@
         box-shadow: 0 0.75rem 2rem #102a4312;
       }
       .mode-switch .nav-link { color: #102a43; font-weight: 600; }
-      .mode-switch .nav-link.active { background: #176b87; }
+      .mode-switch .nav-link.active { background: var(--brand-blue); }
       .mode-switch .nav-link:not(.active):hover { background: #edf5fa; }
+      .btn-primary {
+        --bs-btn-bg: var(--brand-blue);
+        --bs-btn-border-color: var(--brand-blue);
+        --bs-btn-hover-bg: #12566d;
+        --bs-btn-hover-border-color: #12566d;
+        --bs-btn-active-bg: #102a43;
+        --bs-btn-active-border-color: #102a43;
+        --bs-btn-disabled-bg: var(--brand-blue);
+        --bs-btn-disabled-border-color: var(--brand-blue);
+        --bs-btn-disabled-opacity: 0.65;
+      }
       {% block styles %}{% endblock %}
     </style>
   </head>
