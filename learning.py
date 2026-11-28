@@ -284,10 +284,18 @@ async def fit_explainer(
                 "rules": [
                     {
                         "conditions": [
-                            [
-                                feature_index,
-                                value.item() if isinstance(value, np.generic) else value,
-                            ]
+                            {
+                                "feature_index": feature_index,
+                                "attribute_index": int(selected_indices[feature_index]),
+                                "attribute_name": attribute_names[
+                                    int(selected_indices[feature_index])
+                                ],
+                                "category": (
+                                    value.item()
+                                    if isinstance(value, np.generic)
+                                    else value
+                                ),
+                            }
                             for feature_index, value in rule.conditions
                         ],
                         "decision": (
