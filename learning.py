@@ -398,7 +398,7 @@ async def fit_explainer(
                     classifier_model=db_classifier_model,
                     parameters=parameters,
                     final_metrics=final_metrics,
-                    artifact_path=str(experiment_path),
+                    artifact_path=experiment_path.relative_to(PROJECT_ROOT).as_posix(),
                     selected_attributes=selection_to_payload(
                         selection,
                         attribute_names,
