@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 from pathlib import Path
-from typing import Any, Hashable
+from typing import Any, Hashable, Sequence
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -71,6 +71,8 @@ class RuleCompressor:
         validation_data: tuple[ArrayLike, ArrayLike],
         *,
         output_dir: str | Path | None = None,
+        selected_indices: Sequence[int] | None = None,
+        attribute_names: Sequence[str] | None = None,
     ) -> tuple[CompressionLogEntry, ...]:
         """Спробувати вилучити надлишкові умови та правила до стаціонарності.
 
@@ -131,7 +133,7 @@ class RuleCompressor:
         priorities = np.asarray(
             [len(rule.conditions) for rule in compressed],
             dtype=np.intp,
-        )
+        ) # це масив де 1 елемент - кількість умов у 1 правилі
         rule_counts = np.zeros(
             (
                 int(priorities.max()) + 1 if priorities.size else 1,
@@ -164,26 +166,28 @@ class RuleCompressor:
         )
         covered_count = int(np.count_nonzero(covered_samples))
         agreement_count = int(np.count_nonzero(agreement_samples))
+
+        # обрахунок F та C
         fidelity = agreement_count / covered_count if covered_count else 0.0
         coverage = covered_count / features.shape[0]
         self.fidelity_before_compression_ = fidelity
         self.coverage_before_compression_ = coverage
 
-        condition_count = sum(priorities)
-        objective = float(condition_count + self.eta * len(compressed))
+        condition_count = sum(priorities) # N_cond
+        objective = float(condition_count + self.eta * len(compressed)) # цільова функція (те, що мінімізуємо)
         while True:
             changed = False
 
-            for rule_index in range(len(compressed)):
+            for rule_index in range(len(compressed)): #цикл видалення умов
                 condition_index = 0
                 while condition_index < len(compressed[rule_index].conditions):
-                    current = compressed[rule_index]
+                    current = compressed[rule_index] # поточне правило
                     removed_condition = current.conditions[condition_index]
                     candidate_rule = Rule(
                         current.conditions[:condition_index]
                         + current.conditions[condition_index + 1 :],
                         current.decision,
-                    )
+                    ) # поточний кандидат
                     previous_mask = active_rules[rule_index].copy()
                     candidate_mask = get_rule_mask(candidate_rule)
                     affected_indices = np.flatnonzero(previous_mask | candidate_mask)
@@ -227,6 +231,8 @@ class RuleCompressor:
                         - int(np.count_nonzero(previous_agreements))
                         + int(np.count_nonzero(candidate_agreements))
                     )
+
+                    # перерахунок F та C
                     new_fidelity = (
                         new_agreement_count / new_covered_count
                         if new_covered_count
@@ -394,11 +400,34 @@ class RuleCompressor:
         if output_dir is not None:
             destination = Path(output_dir)
             destination.mkdir(parents=True, exist_ok=True)
+            if selected_indices is None:
+                selected_indices = tuple(range(features.shape[1]))
+
+            def serialize_condition(
+                feature_index: int,
+                value: Hashable,
+            ) -> dict[str, Any]:
+                if not 0 <= feature_index < len(selected_indices):
+                    raise ValueError("Індекс ознаки в умові виходить за межі списку.")
+                attribute_index = int(selected_indices[feature_index])
+                condition = {
+                    "feature_index": feature_index,
+                    "attribute_index": attribute_index,
+                    "category": self._json_value(value),
+                }
+                if attribute_names is not None:
+                    if not 0 <= attribute_index < len(attribute_names):
+                        raise ValueError(
+                            "Оригінальний індекс атрибута виходить за межі назв."
+                        )
+                    condition["attribute_name"] = attribute_names[attribute_index]
+                return condition
+
             payload = {
                 "rules": [
                     {
                         "conditions": [
-                            [feature_index, self._json_value(value)]
+                            serialize_condition(feature_index, value)
                             for feature_index, value in rule.conditions
                         ],
                         "decision": self._json_value(rule.decision),
@@ -660,11 +689,6 @@ class RuleCompressor:
             encode(targets),
         )
 
-    def _objective(self, rules: list[Rule]) -> float:
-        # Формула (2.15): мінімізуємо число умов плюс eta, помножене на число правил.
-        condition_count = sum(len(rule.conditions) for rule in rules)
-        return float(condition_count + self.eta * len(rules))
-
     def _is_acceptable(
         self,
         fidelity: float,
@@ -724,6 +748,6 @@ class RuleCompressor:
         for other_index, other in enumerate(rules):
             if other_index == rule_index or other.decision != rule.decision:
                 continue
-            if set(other.conditions).issubset(condition_set):
+            if set(other.conditions).issubset(condition_set): # перевірка входження умов меншого правила до більшого (надлишковість)
                 return rule_index
         return None

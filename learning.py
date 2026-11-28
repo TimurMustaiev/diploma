@@ -28,6 +28,8 @@ from scripts.rule_compressor import RuleCompressor
 from scripts.rule_inducer import Rule, RuleInducer
 from scripts.semantic_mapper import SemanticMapper
 
+
+PROJECT_ROOT = Path(__file__).resolve().parent
 TRANSITION_BOOTSTRAP_RUNS = 5
 
 

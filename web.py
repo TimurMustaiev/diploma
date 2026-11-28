@@ -12,6 +12,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
 
 from api import router as api_router
 from database.connection import get_db
@@ -33,18 +34,29 @@ MAX_UPLOAD_SIZE = 10 * 1024 * 1024
 @app.get("/", response_class=HTMLResponse, name="main")
 async def main(request: Request, db: AsyncSession = Depends(get_db)) -> HTMLResponse:
     error = request.session.pop("error", None)
+    classifier_models = (await db.scalars(select(ClassifierModel))).all()
+    datasets = (await db.scalars(select(Dataset))).all()
 
     return templates.TemplateResponse(
         request=request,
         name="index.html",
-        context={"error": error}
+        context={
+            "classifier_models": classifier_models,
+            "datasets": datasets,
+            "error": error,
+            "selected_ids": {},
+        }
     )
 
 
 @app.post("/", response_class=HTMLResponse, name="explain")
 async def explain(
     request: Request,
+    db: AsyncSession = Depends(get_db),
     image: UploadFile | None = File(default=None),
+    dataset_id: int = Form(),
+    classifier_model_id: int = Form(),
+    experiment_id: int = Form(),
 ) -> HTMLResponse:
     if image is None:
         request.session["error"] = "Оберіть зображення для аналізу."
@@ -59,15 +71,46 @@ async def explain(
         request.session["error"] = "Розмір зображення не має перевищувати 10 МБ."
         return RedirectResponse(request.url_for("main"), status_code=413)
 
+    dataset = await db.get(Dataset, dataset_id)
+    if not dataset:
+        request.session["error"] = "Набір даних не знайдено."
+        return RedirectResponse(request.url_for("main"), status_code=400)
+    classifier_model = await db.get(ClassifierModel, classifier_model_id)
+    if not classifier_model:
+        request.session["error"] = "Модель не знайдена."
+        return RedirectResponse(request.url_for("main"), status_code=400)
+    experiment = await db.get(Experiment, experiment_id)
+    if not experiment:
+        request.session["error"] = "Експеримент не знайдено."
+        return RedirectResponse(request.url_for("main"), status_code=400)
+    if (
+        experiment.dataset_id != dataset.id
+        or experiment.classifier_model_id != classifier_model.id
+    ):
+        request.session["error"] = "Експеримент не відповідає обраному набору даних і моделі."
+        return RedirectResponse(request.url_for("main"), status_code=400)
+
     try:
-        result = get_explanation(image_data)
-    except InvalidImageError as error:
+        result = get_explanation(image_data, experiment.artifact_path)
+    except InvalidImageError:
         request.session["error"] = "Неможливо обробити зображення."
         return RedirectResponse(request.url_for("main"), status_code=400)
+    classifier_models = (await db.scalars(select(ClassifierModel))).all()
+    datasets = (await db.scalars(select(Dataset))).all()
     return templates.TemplateResponse(
         request=request,
         name="index.html",
-        context={"result": result, "error": error},
+        context={
+            "result": result,
+            "error": None,
+            "classifier_models": classifier_models,
+            "datasets": datasets,
+            "selected_ids": {
+                "dataset_id": dataset_id,
+                "classifier_model_id": classifier_model_id,
+                "experiment_id": experiment_id,
+            },
+        },
     )
 
 

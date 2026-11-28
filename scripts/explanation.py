@@ -18,9 +18,25 @@ from scripts.classifier import Classifier
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CONFIG_DIR = ROOT / "model_configs" / "resnet18" / "AwA2"
 CATEGORY_LABELS = {"low": "низький", "mid": "середній", "high": "високий"}
 MAX_IMAGE_PIXELS = 20_000_000
+
+
+def condition_parts(condition: Any) -> tuple[int, Any]:
+    if isinstance(condition, dict):
+        feature_index = condition.get("feature_index")
+        if feature_index is None:
+            feature_index = condition.get("selected_attribute_index")
+        category = condition.get("category")
+        if (
+            isinstance(feature_index, bool)
+            or not isinstance(feature_index, int)
+            or category is None
+        ):
+            raise ValueError("Умова правила має некоректний формат.")
+        return feature_index, category
+    
+    return condition[0], condition[1]
 
 
 class InvalidImageError(ValueError):
@@ -53,7 +69,8 @@ def calculate_rule_metrics(
 
     active = np.ones((len(rules), categories.shape[0]), dtype=bool)
     for rule_index, rule in enumerate(rules):
-        for feature_index, value in rule["conditions"]:
+        for condition in rule["conditions"]:
+            feature_index, value = condition_parts(condition)
             if not 0 <= feature_index < categories.shape[1]:
                 raise ValueError("Індекс атрибута у правилі виходить за межі матриці.")
             active[rule_index] &= categories[:, feature_index] == value
@@ -162,22 +179,63 @@ def _validation_predictions(classifier: Classifier, features: np.ndarray) -> np.
 
 
 @lru_cache(maxsize=1)
-def _load_assets() -> ExplanationAssets:
-    classifier = Classifier.load_configuration(CONFIG_DIR / "config.json")
-    with np.load(CONFIG_DIR / "transition.npz") as archive:
+def _load_assets(artifact_path: str) -> ExplanationAssets:
+    experiment_dir = Path(artifact_path)
+    model_dir = experiment_dir.parent
+
+    if not experiment_dir.is_dir():
+        raise RuntimeError(f"Не знайдено каталог експерименту: {experiment_dir}")
+
+    classifier = Classifier.load_configuration(model_dir / "model_config.json")
+    with np.load(model_dir / "transition.npz") as archive:
         transition = archive["transition_matrix"]
 
-    explainer_config = _load_json(CONFIG_DIR / "explainer_config.json")
-    selected_indices = np.asarray(
-        explainer_config["selected_attribute_indices"], dtype=np.int64
-    )
-    registry = _load_json(CONFIG_DIR / "attribute_registry.json")
-    attribute_names = tuple(entry["name"] for entry in registry)
-    thresholds_data = _load_json(CONFIG_DIR / "thresholds.json")["thresholds"]
-    thresholds = tuple(np.asarray(values, dtype=np.float64) for values in thresholds_data)
-    rules = tuple(_load_json(CONFIG_DIR / "rules.json")["rules"])
+    registry = _load_json(experiment_dir / "selection.json")
+    rating = registry.get("rating")
+    selected_indices_payload = registry.get("S_K")
+    if not isinstance(rating, list) or not isinstance(selected_indices_payload, list):
+        raise RuntimeError("Файл selection.json має некоректний формат.")
 
-    with np.load(CONFIG_DIR / "latent_val.npz") as archive:
+    selected_set = set()
+    selected_indices_list = []
+    attribute_names_list = []
+    for entry in rating:
+        attribute_index = entry.get("attribute_index")
+        attribute_name = entry.get("name")
+        if (
+            isinstance(attribute_index, bool)
+            or not isinstance(attribute_index, int)
+            or attribute_index < 0
+            or not isinstance(attribute_name, str)
+            or not attribute_name.strip()
+        ):
+            raise RuntimeError("Рейтинг атрибутів у selection.json некоректний.")
+        if attribute_index in selected_indices_payload:
+            if attribute_index in selected_set:
+                raise RuntimeError("У вибірці атрибутів є дублікати.")
+            selected_set.add(attribute_index)
+            selected_indices_list.append(attribute_index)
+            attribute_names_list.append(attribute_name)
+
+    if len(selected_indices_list) != len(selected_indices_payload):
+        raise RuntimeError("S_K не повністю описано у рейтингу атрибутів.")
+
+    selected_indices = np.asarray(selected_indices_list, dtype=np.int64)
+    attribute_names = tuple(attribute_names_list)
+    thresholds_data = _load_json(experiment_dir / "thresholds.json").get("thresholds")
+    if not isinstance(thresholds_data, list):
+        raise RuntimeError("Файл thresholds.json має некоректний формат.")
+    thresholds = tuple(np.asarray(values, dtype=np.float64) for values in thresholds_data)
+    if len(thresholds) != len(selected_indices):
+        raise RuntimeError("Кількість порогів не відповідає K відібраних атрибутів.")
+
+    rules_payload = _load_json(experiment_dir / "rules.json")
+    rules_data = rules_payload.get("rules")
+    if not isinstance(rules_data, list):
+        raise RuntimeError("Файл rules.json має некоректний формат.")
+    rules = tuple(rules_data)
+
+    with np.load(model_dir / "latent_val.npz") as archive:
         validation_features = archive["latent_vectors"]
     if classifier.model is None:
         raise RuntimeError("Не завантажено модель класифікатора.")
@@ -221,10 +279,13 @@ def _validate_image(image_data: bytes) -> str:
     return ".jpg" if image_format == "JPEG" else ".png"
 
 
-def get_explanation(image_data: bytes) -> dict[str, Any]:
-    """Класифікувати зображення та повернути результат і активне правило AwA2."""
+def get_explanation(
+    image_data: bytes,
+    artifact_path: str | Path,
+) -> dict[str, Any]:
+    """Класифікувати зображення за артефактами обраного експерименту."""
     suffix = _validate_image(image_data)
-    assets = _load_assets()
+    assets = _load_assets(str(Path(artifact_path).resolve()))
     with tempfile.TemporaryDirectory() as temporary_directory:
         image_path = Path(temporary_directory) / f"uploaded{suffix}"
         image_path.write_bytes(image_data)
@@ -246,7 +307,12 @@ def get_explanation(image_data: bytes) -> dict[str, Any]:
     active_indices = [
         index
         for index, rule in enumerate(assets.rules)
-        if all(category_row[feature] == value for feature, value in rule["conditions"])
+        if all(
+            category_row[feature_index] == value
+            for feature_index, value in (
+                condition_parts(condition) for condition in rule["conditions"]
+            )
+        )
     ]
     rule_index, abstention_reason = choose_active_rule(
         assets.rules, active_indices, assets.rule_metrics
@@ -267,10 +333,19 @@ def get_explanation(image_data: bytes) -> dict[str, Any]:
             "decision": rule["decision"],
             "conditions": [
                 {
-                    "attribute": assets.attribute_names[index],
-                    "category": CATEGORY_LABELS[value],
+                    "attribute": (
+                        condition["attribute_name"]
+                        if isinstance(condition, dict)
+                        and isinstance(condition.get("attribute_name"), str)
+                        else assets.attribute_names[
+                            assets.selected_indices[
+                                condition_parts(condition)[0]
+                            ]
+                        ]
+                    ),
+                    "category": CATEGORY_LABELS[condition_parts(condition)[1]],
                 }
-                for index, value in rule["conditions"]
+                for condition in rule["conditions"]
             ],
             **assets.rule_metrics[rule_index],
         }
