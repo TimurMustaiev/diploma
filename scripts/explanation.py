@@ -121,30 +121,29 @@ def choose_active_rule(
     active_indices: list[int],
     rule_metrics: tuple[dict[str, float], ...],
 ) -> tuple[int | None, str | None]:
-    """Вибрати найпріоритетніше активне правило, якщо немає конфлікту рішень."""
+    """Вибрати правило або відмовитися за наявності близького конфлікту."""
     if not active_indices:
         return None, "Жодне правило не активувалося для цього зображення."
 
     priorities = tuple(len(rule["conditions"]) for rule in rules)
     decisions = tuple(rule["decision"] for rule in rules)
-    eligible_indices = non_conflicting_active_rules(
-        decisions,
+    for offset, first_index in enumerate(active_indices):
+        for second_index in active_indices[offset + 1 :]:
+            if (
+                decisions[first_index] != decisions[second_index]
+                and abs(priorities[first_index] - priorities[second_index]) <= 1
+            ):
+                return None, (
+                    "Активні правила з різними рішеннями мають близькі пріоритети."
+                )
+
+    selected_index = min(
         active_indices,
-    )
-    if not eligible_indices:
-        return None, "Жодне активне правило не є неконфліктним."
-
-    highest_priority = max(priorities[index] for index in eligible_indices)
-    highest_priority_rules = [
-        index for index in eligible_indices if priorities[index] == highest_priority
-    ]
-
-    selected_index = max(
-        highest_priority_rules,
         key=lambda index: (
-            rule_metrics[index]["consistency"],
-            rule_metrics[index]["coverage"],
-            -index,
+            priorities[index],
+            -rule_metrics[index]["consistency"],
+            -rule_metrics[index]["coverage"],
+            index,
         ),
     )
     return selected_index, None
