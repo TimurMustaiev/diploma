@@ -93,16 +93,48 @@ def load_research_results(experiment: Experiment) -> dict[str, object]:
         if entry["attribute_index"] in selected_indices_set
     ]
 
+    attribute_names: dict[int, str] = {}
+    for entry in rating:
+        attribute_index = entry["attribute_index"]
+        entry_name = entry.get("name")
+        if isinstance(entry_name, str) and entry_name.strip():
+            attribute_names.setdefault(attribute_index, entry_name.strip())
+
     displayed_rules = []
     for rule in rules:
         decision = rule.get("decision")
         conditions = []
         for condition in rule["conditions"]:
-            attribute_index = ordered_selected_indices[condition[0]]
-            category = str(condition[1])
+            if isinstance(condition, dict):
+                feature_index = condition.get("feature_index")
+                if (
+                    isinstance(feature_index, bool)
+                    or not isinstance(feature_index, int)
+                ):
+                    feature_index = condition.get("selected_attribute_index")
+                category = str(condition.get("category", ""))
+                attribute_name = condition.get("attribute_name")
+            else:
+                feature_index = condition[0]
+                category = str(condition[1])
+                attribute_name = None
+            if (
+                isinstance(feature_index, bool)
+                or not isinstance(feature_index, int)
+                or not 0 <= feature_index < len(ordered_selected_indices)
+            ):
+                raise ValueError("Індекс ознаки в умові правила некоректний.")
+            attribute_index = ordered_selected_indices[feature_index]
             conditions.append(
                 {
-                    "attribute": f"Атрибут №{attribute_index + 1}",
+                    "attribute": (
+                        attribute_name.strip()
+                        if isinstance(attribute_name, str) and attribute_name.strip()
+                        else attribute_names.get(
+                            attribute_index,
+                            f"Атрибут №{attribute_index + 1}",
+                        )
+                    ),
                     "category": CATEGORY_LABELS.get(category, category),
                 }
             )
