@@ -161,8 +161,8 @@ class SemanticMapper:
                     1.0, float(np.max(np.abs(coefficients)))
                 ):
                     break
-                else:
-                    raise RuntimeError("Lasso не збігся за відведену кількість ітерацій.")
+            else:
+                raise RuntimeError("Lasso не збігся за відведену кількість ітерацій.")
 
         return transition
 
