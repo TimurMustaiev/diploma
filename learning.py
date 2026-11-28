@@ -914,6 +914,11 @@ def fit_explainer_with_integrated_selection_without_compression(
     reconstructed_runs_array = np.stack(reconstructed_runs)
     validation_runs_array = np.stack(validation_runs)
 
+    attribute_names = read_attribute_names(dataset, DATASETS_DIR / dataset)
+    if len(attribute_names) != B_train.shape[1]:
+        raise ValueError(
+            f"Кількість назв атрибутів {dataset} не відповідає семантичним векторам."
+        )
     selection = AttributeSelector(random_state=seed).select(
         B_train,
         labels_train,
@@ -921,6 +926,7 @@ def fit_explainer_with_integrated_selection_without_compression(
         k=k,
         validation_data=(B_validation, labels_validation, validation_runs_array),
         output_dir=base_dir,
+        attribute_names=attribute_names,
     )
     selected_indices = [
         entry.attribute_index
