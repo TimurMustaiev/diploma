@@ -8,13 +8,14 @@ from io import BytesIO
 import json
 from pathlib import Path
 import tempfile
-from typing import Any, Hashable, Sequence
+from typing import Any
 
 import numpy as np
 import torch
 from PIL import Image, UnidentifiedImageError
 
 from scripts.classifier import Classifier
+from scripts.rule_priority import select_rule_by_priority
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,101 +52,34 @@ class ExplanationAssets:
     attribute_names: tuple[str, ...]
     thresholds: tuple[np.ndarray, ...]
     rules: tuple[dict[str, Any], ...]
-    rule_metrics: tuple[dict[str, float], ...]
-
-
-def calculate_rule_metrics(
-    rules: list[dict[str, Any]] | tuple[dict[str, Any], ...],
-    categories: np.ndarray,
-    predictions: np.ndarray,
-) -> tuple[dict[str, float], ...]:
-    """Оцінити покриття й узгодженість кожного правила з прогнозами моделі."""
-    categories = np.asarray(categories)
-    predictions = np.asarray(predictions)
-    if categories.ndim != 2 or not categories.shape[0] or not categories.shape[1]:
-        raise ValueError("Категорії перевірки мають бути непорожньою матрицею.")
-    if predictions.ndim != 1 or predictions.size != categories.shape[0]:
-        raise ValueError("Для кожного рядка категорій має бути один прогноз.")
-
-    active = np.ones((len(rules), categories.shape[0]), dtype=bool)
-    for rule_index, rule in enumerate(rules):
-        for condition in rule["conditions"]:
-            feature_index, value = condition_parts(condition)
-            if not 0 <= feature_index < categories.shape[1]:
-                raise ValueError("Індекс атрибута у правилі виходить за межі матриці.")
-            active[rule_index] &= categories[:, feature_index] == value
-
-    decisions = tuple(rule["decision"] for rule in rules)
-    non_conflicting = np.zeros_like(active)
-    for sample_index in range(categories.shape[0]):
-        active_indices = np.flatnonzero(active[:, sample_index]).tolist()
-        for rule_index in non_conflicting_active_rules(
-            decisions,
-            active_indices,
-        ):
-            non_conflicting[rule_index, sample_index] = True
-
-    metrics = []
-    for rule_index, rule in enumerate(rules):
-        support = non_conflicting[rule_index]
-        support_count = int(np.count_nonzero(support))
-        consistency = (
-            float(np.count_nonzero(predictions[support] == rule["decision"]))
-            / support_count
-            if support_count
-            else 0.0
-        )
-        metrics.append(
-            {
-                "coverage": support_count / categories.shape[0],
-                "consistency": consistency,
-            }
-        )
-    return tuple(metrics)
-
-
-def non_conflicting_active_rules(
-    decisions: Sequence[Hashable],
-    active_indices: Sequence[int],
-) -> tuple[int, ...]:
-    """Return active rules when their decisions do not conflict."""
-    if not active_indices:
-        return ()
-    if len({decisions[index] for index in active_indices}) > 1:
-        return ()
-    return tuple(active_indices)
 
 
 def choose_active_rule(
     rules: list[dict[str, Any]] | tuple[dict[str, Any], ...],
     active_indices: list[int],
-    rule_metrics: tuple[dict[str, float], ...],
 ) -> tuple[int | None, str | None]:
-    """Вибрати правило або відмовитися за наявності близького конфлікту."""
+    """Вибрати правило з найвищим збереженим пріоритетом."""
     if not active_indices:
         return None, "Жодне правило не активувалося для цього зображення."
 
-    priorities = tuple(len(rule["conditions"]) for rule in rules)
+    priorities = []
+    for rule in rules:
+        priority = rule.get("priority")
+        if (
+            isinstance(priority, bool)
+            or not isinstance(priority, (int, float))
+            or not np.isfinite(priority)
+        ):
+            raise ValueError("Правило має містити скінченний числовий пріоритет.")
+        priorities.append(float(priority))
     decisions = tuple(rule["decision"] for rule in rules)
-    for offset, first_index in enumerate(active_indices):
-        for second_index in active_indices[offset + 1 :]:
-            if (
-                decisions[first_index] != decisions[second_index]
-                and abs(priorities[first_index] - priorities[second_index]) <= 1
-            ):
-                return None, (
-                    "Активні правила з різними рішеннями мають близькі пріоритети."
-                )
-
-    selected_index = min(
+    selected_index, conflict = select_rule_by_priority(
         active_indices,
-        key=lambda index: (
-            priorities[index],
-            -rule_metrics[index]["consistency"],
-            -rule_metrics[index]["coverage"],
-            index,
-        ),
+        priorities,
+        decisions,
     )
+    if conflict:
+        return None, "Активні правила з однаковим пріоритетом мають різні рішення."
     return selected_index, None
 
 
@@ -159,22 +93,6 @@ def _discretize(values: np.ndarray, thresholds: tuple[np.ndarray, ...]) -> np.nd
     for index, cuts in enumerate(thresholds):
         categories[:, index] = labels[np.searchsorted(cuts, values[:, index], side="right")]
     return categories
-
-
-def _validation_predictions(classifier: Classifier, features: np.ndarray) -> np.ndarray:
-    if classifier.model is None:
-        raise RuntimeError("Не завантажено модель класифікатора.")
-    output_layer = classifier.model.get_submodule("fc")
-    predictions = []
-    with torch.inference_mode():
-        for start in range(0, len(features), 256):
-            batch = torch.as_tensor(
-                features[start : start + 256],
-                dtype=torch.float32,
-                device=classifier.device,
-            )
-            predictions.append(output_layer(batch).argmax(dim=1).cpu().numpy())
-    return np.concatenate(predictions)
 
 
 @lru_cache(maxsize=1)
@@ -219,36 +137,41 @@ def _load_assets(artifact_path: str) -> ExplanationAssets:
     if len(selected_indices_list) != len(selected_indices_payload):
         raise RuntimeError("S_K не повністю описано у рейтингу атрибутів.")
 
-    selected_indices = np.asarray(selected_indices_list, dtype=np.int64)
-    attribute_names = tuple(attribute_names_list)
     thresholds_data = _load_json(experiment_dir / "thresholds.json").get("thresholds")
     if not isinstance(thresholds_data, list):
         raise RuntimeError("Файл thresholds.json має некоректний формат.")
     thresholds = tuple(np.asarray(values, dtype=np.float64) for values in thresholds_data)
-    if len(thresholds) != len(selected_indices):
-        raise RuntimeError("Кількість порогів не відповідає K відібраних атрибутів.")
 
     rules_payload = _load_json(experiment_dir / "rules.json")
     rules_data = rules_payload.get("rules")
     if not isinstance(rules_data, list):
         raise RuntimeError("Файл rules.json має некоректний формат.")
+    saved_indices = rules_payload.get("selected_indices")
+    if saved_indices is not None:
+        if (
+            not isinstance(saved_indices, list)
+            or any(
+                isinstance(index, bool)
+                or not isinstance(index, int)
+                or index < 0
+                for index in saved_indices
+            )
+            or len(set(saved_indices)) != len(saved_indices)
+            or set(saved_indices) != set(selected_indices_list)
+        ):
+            raise RuntimeError(
+                "Порядок атрибутів у rules.json не відповідає selection.json."
+            )
+        name_by_index = dict(zip(selected_indices_list, attribute_names_list))
+        selected_indices_list = saved_indices
+        attribute_names_list = [name_by_index[index] for index in saved_indices]
+
+    selected_indices = np.asarray(selected_indices_list, dtype=np.int64)
+    attribute_names = tuple(attribute_names_list)
+    if len(thresholds) != len(selected_indices):
+        raise RuntimeError("Кількість порогів не відповідає K відібраних атрибутів.")
     rules = tuple(rules_data)
 
-    with np.load(model_dir / "latent_val.npz") as archive:
-        validation_features = archive["latent_vectors"]
-    if classifier.model is None:
-        raise RuntimeError("Не завантажено модель класифікатора.")
-    validation_semantics = (
-        validation_features @ transition
-    )[:, selected_indices]
-    validation_categories = _discretize(validation_semantics, thresholds)
-    class_names = np.asarray(classifier.config["classifier_classes"])
-    validation_predictions = class_names[
-        _validation_predictions(classifier, validation_features)
-    ]
-    metrics = calculate_rule_metrics(
-        rules, validation_categories, validation_predictions
-    )
     return ExplanationAssets(
         classifier=classifier,
         transition=transition,
@@ -256,7 +179,6 @@ def _load_assets(artifact_path: str) -> ExplanationAssets:
         attribute_names=attribute_names,
         thresholds=thresholds,
         rules=rules,
-        rule_metrics=metrics,
     )
 
 
@@ -313,9 +235,7 @@ def get_explanation(
             )
         )
     ]
-    rule_index, abstention_reason = choose_active_rule(
-        assets.rules, active_indices, assets.rule_metrics
-    )
+    rule_index, abstention_reason = choose_active_rule(assets.rules, active_indices)
 
     attribute_order = np.argsort(semantic_values)[::-1][:5]
     attributes = [
@@ -346,7 +266,8 @@ def get_explanation(
                 }
                 for condition in rule["conditions"]
             ],
-            **assets.rule_metrics[rule_index],
+            "coverage": rule["coverage"],
+            "consistency": rule["fidelity"],
         }
 
     return {

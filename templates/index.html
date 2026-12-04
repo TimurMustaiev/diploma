@@ -131,14 +131,14 @@
               <div class="border rounded-3 p-3 h-100">
                 <div class="text-secondary small">Покриття правила</div>
                 <div class="fs-4 fw-semibold">{{ (result.rule.coverage * 100)|round(1) }}%</div>
-                <div class="form-text">Частка валідаційних прикладів, охоплених правилом без конфлікту.</div>
+                <div class="form-text">Частка навчальних прикладів, охоплених правилом.</div>
               </div>
             </div>
             <div class="col-12 col-md-6">
               <div class="border rounded-3 p-3 h-100">
                 <div class="text-secondary small">Узгодженість із моделлю</div>
                 <div class="fs-4 fw-semibold">{{ (result.rule.consistency * 100)|round(1) }}%</div>
-                <div class="form-text">Частка охоплених прикладів, для яких висновок правила збігається з прогнозом моделі.</div>
+                <div class="form-text">Частка охоплених навчальних прикладів, для яких висновок правила збігається з прогнозом моделі.</div>
               </div>
             </div>
           </div>

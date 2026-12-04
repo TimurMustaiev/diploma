@@ -23,7 +23,6 @@ from scripts.classifier import (
 )
 from scripts.dataset import read_attribute_names, missing_split_files, load_split
 from scripts.discretizer import Discretizer
-from scripts.explanation import calculate_rule_metrics
 from scripts.rule_compressor import RuleCompressor
 from scripts.rule_inducer import Rule, RuleInducer
 from scripts.semantic_mapper import SemanticMapper
@@ -315,10 +314,15 @@ async def fit_explainer(
     compressor.compress(
         rules_before_compression,
         (Z_validation, y_model_validation),
+        train_data=(Z_train, y_model_train),
         output_dir=experiment_path,
+        selected_indices=selected_indices,
+        attribute_names=attribute_names,
     )
     if compressor.rules_ is None:
         raise RuntimeError("Стиснення не повернуло фінальний набір правил.")
+    if compressor.rule_priorities_ is None:
+        raise RuntimeError("Стиснення не повернуло пріоритети фінальних правил.")
     print("Стиснуто правила")
 
     serialized_rules = [
@@ -335,15 +339,6 @@ async def fit_explainer(
     test_data = load_split(base_dir, "test")
     A_test = test_data["features"]
     B_test = test_data["semantics"]
-    labels_test = test_data["labels"]
-    if (
-        labels_test.ndim != 1
-        or labels_test.size != A_test.shape[0]
-        or not np.issubdtype(labels_test.dtype, np.integer)
-        or np.any(labels_test < 0)
-        or np.any(labels_test >= len(class_names))
-    ):
-        raise ValueError("Мітки test-вибірки не відповідають класам класифікатора.")
 
     B_hat_test = mapper.transform(A_test)
     B_hat_test_selected = B_hat_test[:, selected_indices]
@@ -355,11 +350,10 @@ async def fit_explainer(
         list(compressor.rules_),
         tuple(tuple(row) for row in Z_test),
         tuple(y_model_test),
+        rule_priorities=compressor.rule_priorities_,
     )
     final_metrics = {
-        "classifier_accuracy": float(
-            np.mean(predicted_classes_test == labels_test)
-        ),
+        "classifier_accuracy": config["test_accuracy"],
         "transition_reconstruction_mae": float(
             np.mean(np.abs(B_test - B_hat_test))
         ),
@@ -975,9 +969,9 @@ if __name__ == "__main__":
     asyncio.run(
         fit_explainer(
             dataset_name="AwA2",
-            model_name="resnet18",
-            f_min=0.8,
-            c_min=0.8,
+            model_name="resnet50",
+            f_min=0.7,
+            c_min=0.7,
             k=5,
         )
     )

@@ -94,7 +94,7 @@ async def explain(
         result = get_explanation(image_data, experiment.artifact_path)
     except InvalidImageError:
         request.session["error"] = "Неможливо обробити зображення."
-        return RedirectResponse(request.url_for("main"), status_code=400)
+        return RedirectResponse(request.url_for("main"), status_code=303)
     classifier_models = (await db.scalars(select(ClassifierModel))).all()
     datasets = (await db.scalars(select(Dataset))).all()
     return templates.TemplateResponse(
