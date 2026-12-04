@@ -34,9 +34,9 @@ def _split_class_samples(
     if validation_count is None:
         validation_count = max(1, round(len(class_samples) * validation_fraction))
     train, validation, test = [], [], []
-    if dataset == "AwA2":
-        train_count, validation_count, test_count = _awa2_split_counts(
-            len(class_samples)
+    if dataset in {"AwA2", "SUN_Attribute"}:
+        train_count, validation_count, test_count = _stratified_split_counts(
+            len(class_samples), dataset
         )
         validation.extend(class_samples[i] for i in order[:validation_count])
         test.extend(
@@ -44,31 +44,19 @@ def _split_class_samples(
             for i in order[validation_count : validation_count + test_count]
         )
         train.extend(class_samples[i] for i in order[-train_count:])
-    elif dataset == "SUN_Attribute":
-        if len(class_samples) < 3:
-            raise ValueError("Кожному класу SUN потрібно щонайменше три зображення.")
-        validation_count = min(validation_count, len(class_samples) - 2)
-        test_count = min(
-            max(1, round(len(class_samples) * 0.2)),
-            len(class_samples) - validation_count - 1,
-        )
-        test.extend(
-            class_samples[i]
-            for i in order[validation_count : validation_count + test_count]
-        )
-        validation.extend(class_samples[i] for i in order[:validation_count])
-        train.extend(class_samples[i] for i in order[validation_count + test_count :])
     else:
         validation.extend(class_samples[i] for i in order[:validation_count])
         train.extend(class_samples[i] for i in order[validation_count:])
     return train, validation, test
 
 
-def _awa2_split_counts(sample_count: int) -> tuple[int, int, int]:
-    """Розподілити кількість зображень класу у пропорції 70/15/15."""
+def _stratified_split_counts(
+    sample_count: int, dataset: str
+) -> tuple[int, int, int]:
+    """Розподілити клас у пропорції 70/15/15, округлюючи найбільшими залишками."""
     if sample_count < 3:
         raise ValueError(
-            "Кожному класу AwA2 потрібно щонайменше три зображення "
+            f"Кожному класу {dataset} потрібно щонайменше три зображення "
             "для train, validation і test."
         )
 
@@ -183,22 +171,23 @@ def _load_saved_splits(
     if any(not split for split in splits.values()):
         raise ValueError(f"Файл розбиття {split_file} містить порожню частину.")
 
-    if dataset == "AwA2":
+    if dataset in {"AwA2", "SUN_Attribute"}:
         expected_classes = set(range(len(classes)))
         if any(
             {sample.class_id for sample in split} != expected_classes
             for split in splits.values()
         ):
             raise ValueError(
-                f"Кожен клас AwA2 має бути представлений у всіх частинах: {split_file}."
+                f"Кожен клас {dataset} має бути представлений у всіх частинах: "
+                f"{split_file}."
             )
         class_sizes = {
             class_id: sum(sample.class_id == class_id for sample in samples)
             for class_id in expected_classes
         }
         for class_id, class_size in class_sizes.items():
-            train_count, validation_count, test_count = _awa2_split_counts(
-                class_size
+            train_count, validation_count, test_count = _stratified_split_counts(
+                class_size, dataset
             )
             expected_counts = {
                 "train": train_count,
@@ -209,10 +198,7 @@ def _load_saved_splits(
                 sum(sample.class_id == class_id for sample in splits[name]) != count
                 for name, count in expected_counts.items()
             ):
-                raise ValueError(
-                    "Розбиття AwA2 має відповідати пропорції 70/15/15: "
-                    f"{split_file}."
-                )
+                return None
     elif dataset == "CUB_200_2011":
         official_train = set(metadata["train_ids"])
         if {sample.sample_id for sample in splits["test"]} != (
@@ -252,8 +238,8 @@ def make_splits(
     split_file: Path | None = None,
 ) -> tuple[dict[str, list[Sample]], list[str]]:
     """Сформувати розбиття датасету з урахуванням офіційних розбиттів."""
-    if dataset == "AwA2" and validation_fraction != 0.15:
-        raise ValueError("Для AwA2 частка validation має дорівнювати 0.15.")
+    if dataset in {"AwA2", "SUN_Attribute"} and validation_fraction != 0.15:
+        raise ValueError(f"Для {dataset} частка validation має дорівнювати 0.15.")
     if split_file is not None and split_file.is_file():
         saved_splits = _load_saved_splits(
             split_file,
