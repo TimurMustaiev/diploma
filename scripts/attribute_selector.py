@@ -83,8 +83,8 @@ class AttributeSelector:
 
     Взаємну інформацію оцінює ``sklearn.feature_selection.mutual_info_classif``
     (оцінювач k-найближчих сусідів для неперервних атрибутів).
-    Ваги вибираються на скінченній сітці з кроком 0,1 за середнім інтегральним
-    балом top-k атрибутів на валідації.
+    Якщо передати ``validation_data`` у ``fit``, ваги вибираються на скінченній
+    сітці з кроком 0,1 за середнім інтегральним балом top-k атрибутів на валідації.
     """
 
     _WEIGHT_GRID_DENOMINATOR = 10
@@ -133,7 +133,7 @@ class AttributeSelector:
         reconstructed_runs: ArrayLike,
         *,
         k: int,
-        validation_data: tuple[ArrayLike, ArrayLike, ArrayLike],
+        validation_data: tuple[ArrayLike, ArrayLike, ArrayLike] | None = None,
         output_dir: str | Path | None = None,
         attribute_names: Sequence[str] | None = None,
     ) -> AttributeSelectionResult:
@@ -143,9 +143,10 @@ class AttributeSelector:
         ``reconstructed_runs`` — (запуски, зразки, атрибути). Кожен запуск
         містить реконструкцію матриці ``attributes`` через окремо навчену
         матрицю переходу.
-        ``validation_data`` — обов'язкова трійка
+        ``validation_data`` — необов'язкова трійка
         (validation_attributes, validation_labels, validation_reconstructed_runs).
-        Ваги вибираються на сітці з кроком 0,1 за оцінками на валідації.
+        Якщо її передано, ваги вибираються на сітці з кроком 0,1; інакше
+        використовуються ваги, задані під час створення селектора.
         ``attribute_names`` — назви атрибутів у тому ж порядку, що й стовпці
         ``attributes``; за наявності вони записуються в кожен запис рейтингу
         та журналу ``selection.json``.
@@ -196,29 +197,35 @@ class AttributeSelector:
         if not 1 <= k <= values.shape[1]:
             raise ValueError("k має бути в межах від 1 до кількості атрибутів.")
 
-        (
-            validation_values,
-            validation_targets,
-            validation_predictions,
-        ) = self._as_validation_data(validation_data, values.shape[1])
-        validation_components, validation_correlations = self._calc_components(
-            validation_values,
-            validation_targets,
-            validation_predictions,
-        )
+        validation_components = None
+        validation_correlations = None
+        if validation_data is not None:
+            (
+                validation_values,
+                validation_targets,
+                validation_predictions,
+            ) = self._as_validation_data(validation_data, values.shape[1])
+            validation_components, validation_correlations = self._calc_components(
+                validation_values,
+                validation_targets,
+                validation_predictions,
+            )
 
         component_values, absolute_correlations = self._calc_components(
             values,
             targets,
             predictions,
         )
-        weights, validation_score = self._select_weights(
-            component_values,
-            absolute_correlations,
-            validation_components,
-            validation_correlations,
-            int(k),
-        )
+        weights = (self.alpha, self.beta, self.gamma, self.delta)
+        validation_score = None
+        if validation_components is not None and validation_correlations is not None:
+            weights, validation_score = self._select_weights(
+                component_values,
+                absolute_correlations,
+                validation_components,
+                validation_correlations,
+                int(k),
+            )
 
         selected: list[int] = []
         rating: list[AttributeRating] = []
@@ -338,8 +345,17 @@ class AttributeSelector:
         if not np.isfinite(reconstruction_errors).all():
             raise ValueError("Похибка реконструкції вийшла за межі скінченних значень.")
 
-        reconstruction_quality_by_run = 1.0 - reconstruction_errors
-        reconstruction_quality = 1.0 - reconstruction_errors.mean(axis=0)
+        reconstruction_quality_by_run = np.vstack(
+            [
+                self._normalize(error, higher_is_better=False, constant_value=1.0)
+                for error in reconstruction_errors
+            ]
+        )
+        reconstruction_quality = self._normalize(
+            reconstruction_errors.mean(axis=0),
+            higher_is_better=False,
+            constant_value=1.0,
+        )
         mean_quality = reconstruction_quality_by_run.mean(axis=0)
         stability = np.clip(
             1.0
