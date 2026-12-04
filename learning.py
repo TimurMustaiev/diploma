@@ -24,7 +24,7 @@ from scripts.classifier import (
 from scripts.dataset import read_attribute_names, missing_split_files, load_split
 from scripts.discretizer import Discretizer
 from scripts.rule_compressor import RuleCompressor
-from scripts.rule_inducer import Rule, RuleInducer
+from scripts.rule_inducer import RuleInducer
 from scripts.semantic_mapper import SemanticMapper
 
 

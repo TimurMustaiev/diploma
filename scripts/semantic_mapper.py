@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Literal
 
@@ -28,6 +29,7 @@ class SemanticMapper:
         self.n_features_in_: int | None = None
         self.selected_alpha_: float | None = None
         self.validation_scores_: dict[float, float] = {}
+        self.attribute_errors_: NDArray[np.float64] | None = None
 
     @classmethod
     def load(cls, path: Path) -> SemanticMapper:
@@ -42,6 +44,17 @@ class SemanticMapper:
         mapper = cls()
         mapper.transition_matrix_ = transition
         mapper.n_features_in_ = transition.shape[0]
+        errors_path = path.with_name("attribute_errors.txt")
+        if errors_path.is_file():
+            attribute_errors = np.loadtxt(errors_path, dtype=np.float64)
+            attribute_errors = np.asarray(attribute_errors, dtype=np.float64).reshape(-1)
+            if attribute_errors.size != transition.shape[1]:
+                raise ValueError(
+                    "Файл attribute_errors.txt має містити похибку для кожного атрибута."
+                )
+            if not np.isfinite(attribute_errors).all():
+                raise ValueError("Похибки атрибутів мають бути скінченними.")
+            mapper.attribute_errors_ = attribute_errors
         return mapper
 
     def fit(
@@ -59,6 +72,7 @@ class SemanticMapper:
         self.n_features_in_ = None
         self.selected_alpha_ = None
         self.validation_scores_ = {}
+        self.attribute_errors_ = None
         A = self._as_matrix(A_train, "A_train")
         B = self._as_matrix(B_train, "B_train")
         if A.shape[0] != B.shape[0]:
@@ -80,6 +94,8 @@ class SemanticMapper:
         selected_alpha = alpha_candidates[0]
         best_error = float("inf")
         best_transition: NDArray[np.float64] | None = None
+        best_attribute_errors: NDArray[np.float64] | None = None
+        best_predictions: NDArray[np.float64] | None = None
         for alpha in alpha_candidates:
             if self.regression_type == "ridge":
                 gram = A.T @ A
@@ -99,15 +115,44 @@ class SemanticMapper:
                 selected_alpha = alpha
                 best_error = error
                 best_transition = candidate_transition
+                best_attribute_errors = attribute_errors.copy()
+                best_predictions = predictions
         if best_transition is None:
             raise RuntimeError("Не вдалося оцінити жодного значення alpha.")
         transition = best_transition
+        if best_predictions is None:
+            raise RuntimeError("Не вдалося отримати реконструкцію для обраної моделі.")
+        residuals = validation_targets - best_predictions
+        mae_sem = float(np.mean(np.abs(residuals)))
+        rmse = float(np.sqrt(np.mean(np.square(residuals))))
+        pcc_mean = self._mean_attribute_correlation(
+            validation_targets,
+            best_predictions,
+        )
 
         self.transition_matrix_ = transition
         self.n_features_in_ = A.shape[1]
         self.selected_alpha_ = selected_alpha
+        self.attribute_errors_ = best_attribute_errors
         output_dir.mkdir(parents=True, exist_ok=True)
         np.savez(output_dir / "transition.npz", transition_matrix=transition)
+        if self.attribute_errors_ is not None:
+            np.savetxt(
+                output_dir / "attribute_errors.txt",
+                self.attribute_errors_,
+                fmt="%.10g",
+            )
+        (output_dir / "semantic_mapper_results.json").write_text(
+            json.dumps(
+                {
+                    "MAE_sem": mae_sem,
+                    "PCC_mean": pcc_mean,
+                    "RMSE": rmse,
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
         return self
 
     def transform(self, A: ArrayLike) -> NDArray[np.float64]:
@@ -179,6 +224,24 @@ class SemanticMapper:
         if len(set(candidates)) != len(candidates):
             raise ValueError("alpha_candidates не має містити повторів.")
         return candidates
+
+    @staticmethod
+    def _mean_attribute_correlation(
+        targets: NDArray[np.float64],
+        predictions: NDArray[np.float64],
+    ) -> float:
+        centered_targets = targets - targets.mean(axis=0)
+        centered_predictions = predictions - predictions.mean(axis=0)
+        target_norms = np.linalg.norm(centered_targets, axis=0)
+        prediction_norms = np.linalg.norm(centered_predictions, axis=0)
+        denominators = target_norms * prediction_norms
+        correlations = np.zeros(targets.shape[1], dtype=np.float64)
+        valid = denominators > 0
+        correlations[valid] = (
+            np.sum(centered_targets[:, valid] * centered_predictions[:, valid], axis=0)
+            / denominators[valid]
+        )
+        return float(np.mean(np.clip(correlations, -1.0, 1.0)))
 
     @staticmethod
     def _as_matrix(values: ArrayLike, name: str) -> NDArray[np.float64]:
