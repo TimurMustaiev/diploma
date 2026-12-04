@@ -35,22 +35,15 @@ def _split_class_samples(
         validation_count = max(1, round(len(class_samples) * validation_fraction))
     train, validation, test = [], [], []
     if dataset == "AwA2":
-        if len(class_samples) < 3:
-            raise ValueError(
-                "Кожному класу AwA2 потрібно щонайменше три зображення "
-                "для train, validation і test."
-            )
-        test_count = max(1, round(len(class_samples) * 0.15))
-        if validation_count + test_count >= len(class_samples):
-            raise ValueError(
-                "Недостатньо зображень AwA2 для непорожніх train, validation і test."
-            )
+        train_count, validation_count, test_count = _awa2_split_counts(
+            len(class_samples)
+        )
         validation.extend(class_samples[i] for i in order[:validation_count])
         test.extend(
             class_samples[i]
             for i in order[validation_count : validation_count + test_count]
         )
-        train.extend(class_samples[i] for i in order[validation_count + test_count :])
+        train.extend(class_samples[i] for i in order[-train_count:])
     elif dataset == "SUN_Attribute":
         if len(class_samples) < 3:
             raise ValueError("Кожному класу SUN потрібно щонайменше три зображення.")
@@ -69,6 +62,35 @@ def _split_class_samples(
         validation.extend(class_samples[i] for i in order[:validation_count])
         train.extend(class_samples[i] for i in order[validation_count:])
     return train, validation, test
+
+
+def _awa2_split_counts(sample_count: int) -> tuple[int, int, int]:
+    """Розподілити кількість зображень класу у пропорції 70/15/15."""
+    if sample_count < 3:
+        raise ValueError(
+            "Кожному класу AwA2 потрібно щонайменше три зображення "
+            "для train, validation і test."
+        )
+
+    weighted_counts = (14 * sample_count, 3 * sample_count, 3 * sample_count)
+    counts = [value // 20 for value in weighted_counts]
+    remainders = [value % 20 for value in weighted_counts]
+    remaining = sample_count - sum(counts)
+    for split_index in sorted(range(3), key=lambda index: (-remainders[index], index))[
+        :remaining
+    ]:
+        counts[split_index] += 1
+
+    for split_index, count in enumerate(counts):
+        if count == 0:
+            donor_index = max(
+                (index for index, donor_count in enumerate(counts) if donor_count > 1),
+                key=lambda index: counts[index] * 20 - weighted_counts[index],
+            )
+            counts[donor_index] -= 1
+            counts[split_index] = 1
+
+    return counts[0], counts[1], counts[2]
 
 
 def _stratified_validation_counts(
@@ -120,7 +142,7 @@ def _load_saved_splits(
     metadata: dict[str, Any],
     validation_fraction: float,
     seed: int,
-) -> dict[str, list[Sample]]:
+) -> dict[str, list[Sample]] | None:
     """Завантажити та перевірити збережений список ідентифікаторів зображень."""
     data = json.loads(split_file.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
@@ -175,9 +197,13 @@ def _load_saved_splits(
             for class_id in expected_classes
         }
         for class_id, class_size in class_sizes.items():
+            train_count, validation_count, test_count = _awa2_split_counts(
+                class_size
+            )
             expected_counts = {
-                "val": max(1, round(class_size * 0.15)),
-                "test": max(1, round(class_size * 0.15)),
+                "train": train_count,
+                "val": validation_count,
+                "test": test_count,
             }
             if any(
                 sum(sample.class_id == class_id for sample in splits[name]) != count
@@ -229,18 +255,17 @@ def make_splits(
     if dataset == "AwA2" and validation_fraction != 0.15:
         raise ValueError("Для AwA2 частка validation має дорівнювати 0.15.")
     if split_file is not None and split_file.is_file():
-        return (
-            _load_saved_splits(
-                split_file,
-                dataset,
-                samples,
-                classes,
-                metadata,
-                validation_fraction,
-                seed,
-            ),
+        saved_splits = _load_saved_splits(
+            split_file,
+            dataset,
+            samples,
             classes,
+            metadata,
+            validation_fraction,
+            seed,
         )
+        if saved_splits is not None:
+            return saved_splits, classes
 
     rng = np.random.default_rng(seed)
     train_candidates, test = [], []
@@ -285,20 +310,18 @@ def make_splits(
         raise ValueError("Розбиття повинне містити train, validation і test.")
     splits = {"train": train, "val": validation, "test": test}
     if split_file is not None:
+        split_data = {
+            "dataset": dataset,
+            "seed": seed,
+            "validation_fraction": validation_fraction,
+            # Save image IDs instead of derived features so all model runs share the same samples.
+            "splits": {
+                name: [sample.sample_id for sample in split]
+                for name, split in splits.items()
+            },
+        }
         split_file.write_text(
-            json.dumps(
-                {
-                    "dataset": dataset,
-                    "seed": seed,
-                    "validation_fraction": validation_fraction,
-                    # Save image IDs instead of derived features so all model runs share the same samples.
-                    "splits": {
-                        name: [sample.sample_id for sample in split]
-                        for name, split in splits.items()
-                    },
-                },
-                indent=2,
-            ),
+            json.dumps(split_data, indent=2),
             encoding="utf-8",
         )
     return splits, classifier_classes
