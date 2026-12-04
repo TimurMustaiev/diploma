@@ -151,16 +151,22 @@ class Classifier:
         self.model = self._build_model(len(classifier_classes), pretrained).to(self.device)
         optimizer = torch.optim.Adam(self.model.parameters(), lr=learning_rate)
         criterion = nn.CrossEntropyLoss()
-        best_accuracy, best_state, best_epoch = -1.0, None, 0
+        best_accuracy, best_validation_loss = -1.0, float("inf")
+        best_state, best_epoch = None, 0
         epochs_without_improvement = 0
         patience = 2
 
         for epoch in range(1, epochs + 1):
             self._train_epoch(train_loader, optimizer, criterion)
             metrics = self._evaluate(validation_loader)
-            print(f"Епоха {epoch}/{epochs}: val_accuracy={metrics['accuracy']:.4f}")
+            print(
+                f"Епоха {epoch}/{epochs}: "
+                f"val_accuracy={metrics['accuracy']:.4f}, "
+                f"val_loss={metrics['loss']:.4f}"
+            )
             if metrics["accuracy"] > best_accuracy:
                 best_accuracy, best_epoch = metrics["accuracy"], epoch
+                best_validation_loss = metrics["loss"]
                 epochs_without_improvement = 0
                 best_state = {
                     key: value.detach().cpu().clone()
@@ -194,6 +200,7 @@ class Classifier:
             "epochs": epochs,
             "best_epoch": best_epoch,
             "best_validation_accuracy": best_accuracy,
+            "best_validation_loss": best_validation_loss,
             "validation_fraction": validation_fraction,
             "seed": seed,
             "checkpoint": "model_checkpoint.pt",
@@ -319,13 +326,17 @@ class Classifier:
         assert self.model is not None
         self.model.eval()
         correct = total = 0
+        loss_sum = 0.0
+        criterion = nn.CrossEntropyLoss(reduction="sum")
         with torch.inference_mode():
             for batch in loader:
                 images = batch["image"].to(self.device)
                 labels = batch["target"].to(self.device)
-                correct += (self.model(images).argmax(1) == labels).sum().item()
+                outputs = self.model(images)
+                loss_sum += criterion(outputs, labels).item()
+                correct += (outputs.argmax(1) == labels).sum().item()
                 total += labels.numel()
-        return {"accuracy": correct / total}
+        return {"accuracy": correct / total, "loss": loss_sum / total}
 
     def _save_latents(self, loader: DataLoader, path: Path) -> None:
         assert self.model is not None
