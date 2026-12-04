@@ -209,7 +209,9 @@ class Classifier:
         test_loader = self._loader(
             splits["test"], self.transform, class_to_target, batch_size, False, num_workers
         )
-        config["test_accuracy"] = self._evaluate(test_loader)["accuracy"]
+        test_metrics = self._evaluate(test_loader)
+        config["test_accuracy"] = test_metrics["accuracy"]
+        config["test_loss"] = test_metrics["loss"]
 
         config_path = output_dir / "model_config.json"
         config_path.write_text(json.dumps(config, indent=2), encoding="utf-8")

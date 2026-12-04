@@ -340,6 +340,7 @@ async def fit_explainer(
     A_test = test_data["features"]
     B_test = test_data["semantics"]
 
+    mapper.record_test_metrics(A_test, B_test, output_dir=base_dir)
     B_hat_test = mapper.transform(A_test)
     B_hat_test_selected = B_hat_test[:, selected_indices]
     test_bins = discretizer.transform(B_hat_test_selected)
@@ -535,6 +536,7 @@ def fit_explainer_without_selection_and_compression(
             )
         print("Матрицю переходу навчено")
 
+    mapper.record_test_metrics(A_test, B_test, output_dir=base_dir)
     B_hat_train = mapper.transform(A_train)
     B_hat_test = mapper.transform(A_test)
     discretizer = Discretizer(method="quantile", n_bins=3).fit(B_hat_train)
@@ -722,6 +724,7 @@ def fit_explainer_with_mutual_information_without_compression(
             )
         print("Матрицю переходу навчено")
 
+    mapper.record_test_metrics(A_test, B_test, output_dir=base_dir)
     B_hat_train = mapper.transform(A_train)[:, selected_indices]
     B_hat_test = mapper.transform(A_test)
     B_hat_test = B_hat_test[:, selected_indices]
@@ -908,6 +911,7 @@ def fit_explainer_with_integrated_selection_without_compression(
     reconstructed_runs_array = np.stack(reconstructed_runs)
     validation_runs_array = np.stack(validation_runs)
 
+    mapper.record_test_metrics(A_test, B_test, output_dir=base_dir)
     attribute_names = read_attribute_names(dataset, DATASETS_DIR / dataset)
     if len(attribute_names) != B_train.shape[1]:
         raise ValueError(

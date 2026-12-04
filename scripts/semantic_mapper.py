@@ -30,6 +30,7 @@ class SemanticMapper:
         self.selected_alpha_: float | None = None
         self.validation_scores_: dict[float, float] = {}
         self.attribute_errors_: NDArray[np.float64] | None = None
+        self.validation_metrics_: dict[str, float] = {}
 
     @classmethod
     def load(cls, path: Path) -> SemanticMapper:
@@ -73,6 +74,7 @@ class SemanticMapper:
         self.selected_alpha_ = None
         self.validation_scores_ = {}
         self.attribute_errors_ = None
+        self.validation_metrics_ = {}
         A = self._as_matrix(A_train, "A_train")
         B = self._as_matrix(B_train, "B_train")
         if A.shape[0] != B.shape[0]:
@@ -122,10 +124,7 @@ class SemanticMapper:
         transition = best_transition
         if best_predictions is None:
             raise RuntimeError("Не вдалося отримати реконструкцію для обраної моделі.")
-        residuals = validation_targets - best_predictions
-        mae_sem = float(np.mean(np.abs(residuals)))
-        rmse = float(np.sqrt(np.mean(np.square(residuals))))
-        pcc_mean = self._mean_attribute_correlation(
+        self.validation_metrics_ = self._calculate_metrics(
             validation_targets,
             best_predictions,
         )
@@ -143,17 +142,44 @@ class SemanticMapper:
                 fmt="%.10g",
             )
         (output_dir / "semantic_mapper_results.json").write_text(
-            json.dumps(
-                {
-                    "MAE_sem": mae_sem,
-                    "PCC_mean": pcc_mean,
-                    "RMSE": rmse,
-                },
-                indent=2,
-            ),
+            json.dumps(self.validation_metrics_, indent=2),
             encoding="utf-8",
         )
         return self
+
+    def record_test_metrics(
+        self,
+        A_test: ArrayLike,
+        B_test: ArrayLike,
+        *,
+        output_dir: Path,
+    ) -> None:
+        """Додати метрики реконструкції test-вибірки до JSON-результатів."""
+        test_features = self._as_matrix(A_test, "A_test")
+        test_targets = self._as_matrix(B_test, "B_test")
+        predictions = self.transform(test_features)
+        if test_targets.shape != predictions.shape:
+            raise ValueError("B_test має відповідати розмірностям A_test і матриці переходу.")
+
+        results_path = output_dir / "semantic_mapper_results.json"
+        results = self.validation_metrics_.copy()
+        if results_path.is_file():
+            saved_results = json.loads(results_path.read_text(encoding="utf-8"))
+            if not isinstance(saved_results, dict):
+                raise ValueError("Файл semantic_mapper_results.json має містити JSON-об'єкт.")
+            results.update(saved_results)
+            if self.validation_metrics_:
+                results.update(self.validation_metrics_)
+
+        test_metrics = self._calculate_metrics(test_targets, predictions)
+        results.update(
+            {
+                f"{name}_test": value
+                for name, value in test_metrics.items()
+            }
+        )
+        output_dir.mkdir(parents=True, exist_ok=True)
+        results_path.write_text(json.dumps(results, indent=2), encoding="utf-8")
 
     def transform(self, A: ArrayLike) -> NDArray[np.float64]:
         """Обчислити семантичні ознаки через T*"""
@@ -242,6 +268,19 @@ class SemanticMapper:
             / denominators[valid]
         )
         return float(np.mean(np.clip(correlations, -1.0, 1.0)))
+
+    @classmethod
+    def _calculate_metrics(
+        cls,
+        targets: NDArray[np.float64],
+        predictions: NDArray[np.float64],
+    ) -> dict[str, float]:
+        residuals = targets - predictions
+        return {
+            "MAE_sem": float(np.mean(np.abs(residuals))),
+            "PCC_mean": cls._mean_attribute_correlation(targets, predictions),
+            "RMSE": float(np.sqrt(np.mean(np.square(residuals)))),
+        }
 
     @staticmethod
     def _as_matrix(values: ArrayLike, name: str) -> NDArray[np.float64]:
