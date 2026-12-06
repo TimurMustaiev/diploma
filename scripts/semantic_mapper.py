@@ -29,6 +29,7 @@ class SemanticMapper:
         self.n_features_in_: int | None = None
         self.selected_alpha_: float | None = None
         self.validation_scores_: dict[float, float] = {}
+        self.lasso_convergence_: dict[float, bool] = {}
         self.attribute_errors_: NDArray[np.float64] | None = None
         self.validation_metrics_: dict[str, float] = {}
 
@@ -73,6 +74,7 @@ class SemanticMapper:
         self.n_features_in_ = None
         self.selected_alpha_ = None
         self.validation_scores_ = {}
+        self.lasso_convergence_ = {}
         self.attribute_errors_ = None
         self.validation_metrics_ = {}
         A = self._as_matrix(A_train, "A_train")
@@ -104,7 +106,10 @@ class SemanticMapper:
                 gram.flat[:: gram.shape[0] + 1] += alpha
                 candidate_transition = np.linalg.solve(gram, A.T @ B)
             else:
-                candidate_transition = self._fit_lasso(A, B, alpha)
+                candidate_transition, converged = self._fit_lasso(A, B, alpha)
+                self.lasso_convergence_[alpha] = converged
+                if not converged:
+                    continue
 
             predictions = validation_features @ candidate_transition
             attribute_errors = np.mean(
@@ -120,7 +125,9 @@ class SemanticMapper:
                 best_attribute_errors = attribute_errors.copy()
                 best_predictions = predictions
         if best_transition is None:
-            raise RuntimeError("Не вдалося оцінити жодного значення alpha.")
+            raise RuntimeError(
+                "Жодне значення alpha не досягло збіжності або не було оцінене."
+            )
         transition = best_transition
         if best_predictions is None:
             raise RuntimeError("Не вдалося отримати реконструкцію для обраної моделі.")
@@ -198,7 +205,7 @@ class SemanticMapper:
         A: NDArray[np.float64],
         B: NDArray[np.float64],
         alpha: float,
-    ) -> NDArray[np.float64]:
+    ) -> tuple[NDArray[np.float64], bool]:
         """Регуляризація L1"""
         gram = A.T @ A
         cross_product = A.T @ B
@@ -233,9 +240,9 @@ class SemanticMapper:
                 ):
                     break
             else:
-                raise RuntimeError("Lasso не збігся за відведену кількість ітерацій.")
+                return transition, False
 
-        return transition
+        return transition, True
 
     def _validate_alpha_candidates(
         self,
