@@ -141,6 +141,8 @@ def _load_assets(artifact_path: str) -> ExplanationAssets:
     if not isinstance(thresholds_data, list):
         raise RuntimeError("Файл thresholds.json має некоректний формат.")
     thresholds = tuple(np.asarray(values, dtype=np.float64) for values in thresholds_data)
+    if len(thresholds) != len(selected_indices_list):
+        raise RuntimeError("Кількість порогів не відповідає K відібраних атрибутів.")
 
     rules_payload = _load_json(experiment_dir / "rules.json")
     rules_data = rules_payload.get("rules")
@@ -163,8 +165,12 @@ def _load_assets(artifact_path: str) -> ExplanationAssets:
                 "Порядок атрибутів у rules.json не відповідає selection.json."
             )
         name_by_index = dict(zip(selected_indices_list, attribute_names_list))
+        thresholds_by_index = dict(
+            zip(selected_indices_list, thresholds)
+        )
         selected_indices_list = saved_indices
         attribute_names_list = [name_by_index[index] for index in saved_indices]
+        thresholds = tuple(thresholds_by_index[index] for index in saved_indices)
 
     selected_indices = np.asarray(selected_indices_list, dtype=np.int64)
     attribute_names = tuple(attribute_names_list)
