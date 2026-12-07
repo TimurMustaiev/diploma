@@ -84,10 +84,13 @@ class AttributeSelector:
     Взаємну інформацію оцінює ``sklearn.feature_selection.mutual_info_classif``
     (оцінювач k-найближчих сусідів для неперервних атрибутів).
     Якщо передати ``validation_data`` у ``fit``, ваги вибираються на скінченній
-    сітці з кроком 0,1 за середнім інтегральним балом top-k атрибутів на валідації.
+    сітці від 0,05 до 0,70 з кроком 0,05 за середнім інтегральним балом
+    top-k атрибутів на валідації.
     """
 
-    _WEIGHT_GRID_DENOMINATOR = 10
+    _WEIGHT_GRID_DENOMINATOR = 20
+    _WEIGHT_GRID_MIN_UNITS = 1
+    _WEIGHT_GRID_MAX_UNITS = 14
 
     def __init__(
         self,
@@ -145,8 +148,9 @@ class AttributeSelector:
         матрицю переходу.
         ``validation_data`` — необов'язкова трійка
         (validation_attributes, validation_labels, validation_reconstructed_runs).
-        Якщо її передано, ваги вибираються на сітці з кроком 0,1; інакше
-        використовуються ваги, задані під час створення селектора.
+        Якщо її передано, ваги вибираються в діапазоні від 0,05 до 0,70
+        з кроком 0,05; інакше використовуються ваги, задані під час створення
+        селектора.
         ``attribute_names`` — назви атрибутів у тому ж порядку, що й стовпці
         ``attributes``; за наявності вони записуються в кожен запис рейтингу
         та журналу ``selection.json``.
@@ -405,12 +409,14 @@ class AttributeSelector:
         best_weights: tuple[float, float, float, float] | None = None
         best_score = -np.inf
         denominator = self._WEIGHT_GRID_DENOMINATOR
+        minimum_units = self._WEIGHT_GRID_MIN_UNITS
+        maximum_units = self._WEIGHT_GRID_MAX_UNITS
         for alpha_units, beta_units, gamma_units in product(
-            range(denominator + 1),
+            range(minimum_units, maximum_units + 1),
             repeat=3,
         ):
             delta_units = denominator - alpha_units - beta_units - gamma_units
-            if delta_units < 0:
+            if not minimum_units <= delta_units <= maximum_units:
                 continue
             weights = (
                 alpha_units / denominator,
