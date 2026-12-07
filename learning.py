@@ -553,14 +553,16 @@ def fit_explainer_without_selection_and_compression(
     if inducer.rules_ is None:
         raise RuntimeError("Індукція не повернула набір правил.")
 
-    metrics = RuleInducer._metrics(
-        inducer.rules_,
-        Z_test,
-        y_model_test,
+    fidelity, coverage, _ = RuleCompressor._metrics(
+        list(inducer.rules_),
+        tuple(tuple(row) for row in Z_test),
+        tuple(y_model_test),
     )
-    fidelity = metrics.fidelity
-    coverage = metrics.coverage
-    average_rule_length = metrics.average_rule_length
+    average_rule_length = (
+        float(np.mean([len(rule.conditions) for rule in inducer.rules_]))
+        if inducer.rules_
+        else 0.0
+    )
     print(f"Кількість правил: {len(inducer.rules_)}")
     print(f"Середня кількість умов у правилі: {average_rule_length:.4f}")
     print(f"Покриття на test: {coverage:.4f}")
@@ -740,14 +742,16 @@ def fit_explainer_with_mutual_information_without_compression(
     if inducer.rules_ is None:
         raise RuntimeError("Індукція не повернула набір правил.")
 
-    metrics = RuleInducer._metrics(
-        inducer.rules_,
-        Z_test,
-        y_model_test,
+    fidelity, coverage, _ = RuleCompressor._metrics(
+        list(inducer.rules_),
+        tuple(tuple(row) for row in Z_test),
+        tuple(y_model_test),
     )
-    fidelity = metrics.fidelity
-    coverage = metrics.coverage
-    average_rule_length = metrics.average_rule_length
+    average_rule_length = (
+        float(np.mean([len(rule.conditions) for rule in inducer.rules_]))
+        if inducer.rules_
+        else 0.0
+    )
     print(f"Кількість відібраних атрибутів: {len(selected_indices)}")
     print(f"Кількість правил: {len(inducer.rules_)}")
     print(f"Середня кількість умов у правилі: {average_rule_length:.4f}")
@@ -948,14 +952,16 @@ def fit_explainer_with_integrated_selection_without_compression(
     if inducer.rules_ is None:
         raise RuntimeError("Індукція не повернула набір правил.")
 
-    metrics = RuleInducer._metrics(
-        inducer.rules_,
-        Z_test,
-        y_model_test,
+    fidelity, coverage, _ = RuleCompressor._metrics(
+        list(inducer.rules_),
+        tuple(tuple(row) for row in Z_test),
+        tuple(y_model_test),
     )
-    fidelity = metrics.fidelity
-    coverage = metrics.coverage
-    average_rule_length = metrics.average_rule_length
+    average_rule_length = (
+        float(np.mean([len(rule.conditions) for rule in inducer.rules_]))
+        if inducer.rules_
+        else 0.0
+    )
     print(f"Кількість відібраних атрибутів: {len(selected_indices)}")
     print(f"Кількість правил: {len(inducer.rules_)}")
     print(f"Середня кількість умов у правилі: {average_rule_length:.4f}")
