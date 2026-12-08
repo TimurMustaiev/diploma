@@ -33,6 +33,23 @@ class CompressionLogEntry:
     reason: str
 
 
+@dataclass(frozen=True)
+class RuleMetrics:
+    """Метрики набору правил і сумарні характеристики його структури."""
+
+    fidelity: float
+    coverage: float
+    active_rules: tuple[NDArray[np.bool_], ...]
+    average_rule_length: float
+    rule_count: int
+    condition_count: int
+
+    def __iter__(self):
+        yield self.fidelity
+        yield self.coverage
+        yield self.active_rules
+
+
 class RuleCompressor:
     """Скорочує правила, зберігаючи узгодженість і покриття на валідації.
 
@@ -68,8 +85,122 @@ class RuleCompressor:
         self.coverage_before_compression_: float | None = None
         self.priority_weights_: tuple[float, float, float] | None = None
         self.rule_priorities_: tuple[float, ...] | None = None
+        self.selected_thresholds_: tuple[float, float] | None = None
+        self.threshold_grid_results_: tuple[dict[str, float | int], ...] | None = None
 
     def compress(
+        self,
+        R: tuple[Rule, ...] | list[Rule],
+        validation_data: tuple[ArrayLike, ArrayLike],
+        *,
+        train_data: tuple[ArrayLike, ArrayLike] | None = None,
+        output_dir: str | Path | None = None,
+        selected_indices: Sequence[int] | None = None,
+        attribute_names: Sequence[str] | None = None,
+        f_min_candidates: Sequence[float] | ArrayLike | None = None,
+        c_min_candidates: Sequence[float] | ArrayLike | None = None,
+    ) -> tuple[CompressionLogEntry, ...]:
+        """Стиснути правила й, за потреби, підібрати пороги на валідаційній сітці."""
+        if f_min_candidates is not None or c_min_candidates is not None:
+            self.selected_thresholds_ = None
+            self.threshold_grid_results_ = None
+            default_grid = tuple(
+                round(float(value), 2)
+                for value in np.linspace(0.0, 1.0, 11)
+            )
+            f_candidates = self._validate_candidate_grid(
+                f_min_candidates if f_min_candidates is not None else default_grid,
+                "f_min_candidates",
+            )
+            c_candidates = self._validate_candidate_grid(
+                c_min_candidates if c_min_candidates is not None else default_grid,
+                "c_min_candidates",
+            )
+            grid_results: list[dict[str, float | int]] = []
+            best_compressor: RuleCompressor | None = None
+            best_key: tuple[float, float, float, float, float] | None = None
+
+            for f_candidate in f_candidates:
+                for c_candidate in c_candidates:
+                    candidate_compressor = RuleCompressor(
+                        f_min=f_candidate,
+                        c_min=c_candidate,
+                        eta=self.eta,
+                    )
+                    candidate_compressor.compress(
+                        R,
+                        validation_data,
+                        train_data=train_data,
+                        selected_indices=selected_indices,
+                        attribute_names=attribute_names,
+                    )
+                    if (
+                        candidate_compressor.rules_ is None
+                        or candidate_compressor.fidelity_ is None
+                        or candidate_compressor.coverage_ is None
+                    ):
+                        continue
+
+                    condition_count = sum(
+                        len(rule.conditions)
+                        for rule in candidate_compressor.rules_
+                    )
+                    objective = float(
+                        condition_count
+                        + self.eta * len(candidate_compressor.rules_)
+                    )
+                    grid_results.append(
+                        {
+                            "f_min": f_candidate,
+                            "c_min": c_candidate,
+                            "fidelity": float(candidate_compressor.fidelity_),
+                            "coverage": float(candidate_compressor.coverage_),
+                            "objective": objective,
+                            "rule_count": len(candidate_compressor.rules_),
+                            "condition_count": condition_count,
+                        }
+                    )
+                    selection_key = (
+                        objective,
+                        -float(candidate_compressor.fidelity_),
+                        -float(candidate_compressor.coverage_),
+                        f_candidate,
+                        c_candidate,
+                    )
+                    if best_key is None or selection_key < best_key:
+                        best_key = selection_key
+                        best_compressor = candidate_compressor
+
+            if best_compressor is None:
+                raise RuntimeError(
+                    "Не вдалося підібрати пороги на валідаційній сітці."
+                )
+
+            selected_f_min = best_compressor.f_min
+            selected_c_min = best_compressor.c_min
+            self.f_min = selected_f_min
+            self.c_min = selected_c_min
+            self.selected_thresholds_ = (selected_f_min, selected_c_min)
+            self.threshold_grid_results_ = tuple(grid_results)
+            return self._compress_impl(
+                R,
+                validation_data,
+                train_data=train_data,
+                output_dir=output_dir,
+                selected_indices=selected_indices,
+                attribute_names=attribute_names,
+            )
+
+        return self._compress_impl(
+            R,
+            validation_data,
+            train_data=train_data,
+            output_dir=output_dir,
+            selected_indices=selected_indices,
+            attribute_names=attribute_names,
+        )
+
+    def _compress_impl(
         self,
         R: tuple[Rule, ...] | list[Rule],
         validation_data: tuple[ArrayLike, ArrayLike],
@@ -980,6 +1111,15 @@ class RuleCompressor:
                     int(index) for index in selected_indices
                 ],
             }
+            if self.selected_thresholds_ is not None:
+                payload["selected_thresholds"] = {
+                    "f_min": self.selected_thresholds_[0],
+                    "c_min": self.selected_thresholds_[1],
+                }
+            if self.threshold_grid_results_ is not None:
+                payload["threshold_grid_results"] = [
+                    dict(result) for result in self.threshold_grid_results_
+                ]
             (destination / "rules.json").write_text(
                 json.dumps(payload, indent=2),
                 encoding="utf-8",
@@ -1020,6 +1160,31 @@ class RuleCompressor:
             float(priority) for priority in rule_priority_scores
         )
         return self.log_
+
+    @classmethod
+    def _validate_candidate_grid(
+        cls,
+        candidates: Sequence[float] | ArrayLike,
+        name: str,
+    ) -> tuple[float, ...]:
+        try:
+            values = np.asarray(candidates, dtype=np.float64)
+        except (TypeError, ValueError) as error:
+            raise ValueError(
+                f"{name} має містити скінченні числа у межах [0, 1]."
+            ) from error
+        if values.ndim != 1 or values.size == 0:
+            raise ValueError(f"{name} має бути непорожньою одновимірною сіткою.")
+
+        validated: list[float] = []
+        for value in values:
+            cls._validate_threshold(float(value), name)
+            rounded = round(float(value), 10)
+            if rounded not in validated:
+                validated.append(rounded)
+        if not validated:
+            raise ValueError(f"{name} має бути непорожньою сіткою.")
+        return tuple(sorted(validated))
 
     @staticmethod
     def _validate_threshold(value: float, name: str) -> None:
@@ -1107,7 +1272,7 @@ class RuleCompressor:
         targets: tuple[Hashable, ...],
         *,
         rule_priorities: Sequence[float] | None = None,
-    ) -> tuple[float, float, tuple[NDArray[np.bool_], ...]]:
+    ) -> RuleMetrics:
         features = np.asarray(patterns)
         active_rules = tuple(
             RuleCompressor._rule_mask(rule, features) for rule in rules
@@ -1125,7 +1290,17 @@ class RuleCompressor:
             target_codes,
             rule_priorities=rule_priorities,
         )
-        return fidelity, coverage, active_rules
+        rule_lengths = [len(rule.conditions) for rule in rules]
+        return RuleMetrics(
+            fidelity=fidelity,
+            coverage=coverage,
+            active_rules=active_rules,
+            average_rule_length=(
+                float(np.mean(rule_lengths)) if rule_lengths else 0.0
+            ),
+            rule_count=len(rules),
+            condition_count=sum(rule_lengths),
+        )
 
     @staticmethod
     def _condition_mask(
@@ -1187,13 +1362,40 @@ class RuleCompressor:
                     "rule_priorities має містити скінченний пріоритет для кожного правила."
                 )
 
-        covered, agreements = RuleCompressor._sample_outcomes(
-            active_rules,
-            priority_scores,
-            decision_codes,
-            target_codes,
-            np.arange(len(target_codes)),
-        )
+        if rule_priorities is None:
+            covered = np.zeros(len(target_codes), dtype=np.bool_)
+            agreements = np.zeros(len(target_codes), dtype=np.bool_)
+            for sample_index in range(len(target_codes)):
+                active_indices = np.flatnonzero(active_rules[:, sample_index])
+                if active_indices.size == 0:
+                    continue
+                active_decisions = {
+                    int(decision_codes[index]) for index in active_indices
+                }
+                active_lengths = {
+                    len(rules[int(index)].conditions) for index in active_indices
+                }
+                if len(active_decisions) > 1 and len(active_lengths) == 1:
+                    continue
+                sample_covered, sample_agreements = (
+                    RuleCompressor._sample_outcomes(
+                        active_rules[:, sample_index : sample_index + 1],
+                        priority_scores,
+                        decision_codes,
+                        target_codes[sample_index : sample_index + 1],
+                        np.array([0], dtype=np.intp),
+                    )
+                )
+                covered[sample_index] = bool(sample_covered[0])
+                agreements[sample_index] = bool(sample_agreements[0])
+        else:
+            covered, agreements = RuleCompressor._sample_outcomes(
+                active_rules,
+                priority_scores,
+                decision_codes,
+                target_codes,
+                np.arange(len(target_codes)),
+            )
         covered_count = int(np.count_nonzero(covered))
         agreement_count = int(np.count_nonzero(agreements))
         fidelity = agreement_count / covered_count if covered_count else 0.0
