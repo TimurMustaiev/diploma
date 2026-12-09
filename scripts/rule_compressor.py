@@ -102,19 +102,15 @@ class RuleCompressor:
         c_min_candidates: Sequence[float] | ArrayLike | None = None,
     ) -> tuple[CompressionLogEntry, ...]:
         """Стиснути правила й, за потреби, підібрати пороги на валідаційній сітці."""
-        if f_min_candidates is not None or c_min_candidates is not None:
+        if f_min_candidates is not None and c_min_candidates is not None:
             self.selected_thresholds_ = None
             self.threshold_grid_results_ = None
-            default_grid = tuple(
-                round(float(value), 2)
-                for value in np.linspace(0.0, 1.0, 11)
-            )
             f_candidates = self._validate_candidate_grid(
-                f_min_candidates if f_min_candidates is not None else default_grid,
+                f_min_candidates,
                 "f_min_candidates",
             )
             c_candidates = self._validate_candidate_grid(
-                c_min_candidates if c_min_candidates is not None else default_grid,
+                c_min_candidates,
                 "c_min_candidates",
             )
             grid_results: list[dict[str, float | int]] = []
